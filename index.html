@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulsePass — Neon Event Ticketing</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="brand">
+      <span class="pulse-dot"></span>
+      <h1>PulsePass</h1>
+    </div>
+
+    <div class="nav-controls">
+      <label for="roleSelect">Role:</label>
+      <select id="roleSelect">
+        <option value="attendee">Attendee</option>
+        <option value="organiser">Organiser</option>
+        <option value="admin">Admin</option>
+      </select>
+    </div>
+  </header>
+
+  <main class="container">
+    
+    <section class="card neon-border flex-between">
+      <div>
+        <h2 id="welcomeTitle">Welcome, Attendee</h2>
+        <p class="muted" id="roleHint">Browse events, book tickets with sandbox checkout, view live 30s QR, or request refunds.</p>
+      </div>
+      <div class="auth-box">
+        <input id="userNameInput" type="text" placeholder="Your Name" value="Dua e zainab" />
+        <button id="saveUserBtn" class="btn-cyan" type="button">Set Name</button>
+      </div>
+    </section>
+
+    <div id="attendeeView" class="view-section">
+      <section class="card">
+        <h2>Upcoming Events & Ticket Types</h2>
+        <div id="eventsContainer" class="grid-cards"></div>
+      </section>
+
+      <section class="grid-two">
+        
+        <div class="card">
+          <h2>Sandbox Checkout</h2>
+          <p class="muted">Test card pre-filled (no real money)</p>
+          <label>Selected Event & Ticket</label>
+          <input id="checkoutSummary" type="text" readonly placeholder="Click 'Book Ticket' on an event" />
+
+          <label>Quantity</label>
+          <input id="ticketQty" type="number" min="1" max="5" value="1" />
+
+          <label>Test Card Number</label>
+          <input id="cardNumber" type="text" value="4242 4242 4242 4242" />
+
+          <button id="payBtn" class="btn-neon" type="button">Pay & Generate Pulse Ticket</button>
+          <p id="checkoutMsg" class="status-msg"></p>
+        </div>
+
+        
+        <div class="card">
+          <h2>My Live Pulse Ticket</h2>
+          <label>Select Ticket</label>
+          <select id="myTicketsSelect"></select>
+
+          <div id="ticketCardBox" class="ticket-box">
+            <div class="qr-wrapper">
+              <div id="qrCodeBox"></div>
+            </div>
+            <div class="ticket-meta">
+              <h3 id="tktEventTitle">No Ticket Selected</h3>
+              <p id="tktTypeOwner" class="muted">Book a ticket to see your live QR</p>
+              <p id="tktStatusBadge" class="badge-valid">STATUS: --</p>
+              <p id="qrTimer" class="timer-text">QR refreshes in 30s</p>
+            </div>
+          </div>
+
+          <div class="btn-row">
+            <button id="copyToScannerBtn" class="btn-cyan" type="button">Send Code to Scanner</button>
+            <button id="printPdfBtn" class="btn-purple" type="button">Download / Print Ticket PDF</button>
+            <button id="refundBtn" class="btn-danger" type="button">Request Refund</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="flex-between">
+          <h2>Gate Entry Scanner</h2>
+          <span class="pill">Live Crowd Inside: <strong id="crowdCount">0</strong></span>
+        </div>
+        <div class="scanner-row">
+          <input id="scannerInput" type="text" placeholder="Paste live QR token here..." />
+          <button id="verifyScanBtn" class="btn-neon" type="button">Scan & Verify</button>
+        </div>
+        <p id="scanResultBox" class="scan-result">Waiting for ticket scan...</p>
+      </section>
+    </div>
+
+    <div id="organiserView" class="view-section hidden">
+      <section class="grid-two">
+        <div class="card">
+          <h2>Create New Event</h2>
+          <label>Event Title</label>
+          <input id="newEventTitle" type="text" placeholder="e.g. Neon Synth Night" />
+
+          <label>Venue</label>
+          <input id="newEventVenue" type="text" placeholder="e.g. Main Auditorium" />
+
+          <label>Ticket Type Name</label>
+          <input id="newTicketType" type="text" placeholder="e.g. VIP Pass" value="General" />
+
+          <label>Price (PKR)</label>
+          <input id="newTicketPrice" type="number" value="1200" />
+
+          <label>Seat Limit</label>
+          <input id="newTicketLimit" type="number" value="50" />
+
+          <button id="createEventBtn" class="btn-neon" type="button">Publish Event</button>
+        </div>
+
+        <div class="card">
+          <h2>Organiser Sales Dashboard</h2>
+          <div class="stats-grid">
+            <div class="stat-tile">
+              <span class="muted">Tickets Sold</span>
+              <h3 id="orgSold">0</h3>
+            </div>
+            <div class="stat-tile">
+              <span class="muted">Revenue (PKR)</span>
+              <h3 id="orgRevenue">0</h3>
+            </div>
+            <div class="stat-tile">
+              <span class="muted">Refunds</span>
+              <h3 id="orgRefunds">0</h3>
+            </div>
+            <div class="stat-tile">
+              <span class="muted">Checked-In</span>
+              <h3 id="orgCheckins">0</h3>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="adminView" class="view-section hidden">
+      <section class="card">
+        <h2>Admin Control & Fraud Logs</h2>
+        <p class="muted">Monitors all platform tickets, events, and rejected/duplicate scan attempts.</p>
+        <div id="adminLogsList" class="logs-box"></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
