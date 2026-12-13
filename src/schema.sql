@@ -52,3 +52,16 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE fraud_logs ENABLE ROW LEVEL SECURITY;
+
+-- v2: organiser approval + login brute-force protection
+ALTER TABLE users ADD COLUMN IF NOT EXISTS organiser_requested BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS login_attempts (
+  id         SERIAL PRIMARY KEY,
+  email      TEXT NOT NULL,
+  ip         TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS login_attempts_email_idx ON login_attempts(email, created_at);
+CREATE INDEX IF NOT EXISTS login_attempts_ip_idx ON login_attempts(ip, created_at);
+ALTER TABLE login_attempts ENABLE ROW LEVEL SECURITY;

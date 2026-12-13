@@ -88,7 +88,14 @@ $("authForm").addEventListener("submit", (e) => {
     const data = await api(`/auth/${authMode}`, { method: "POST", body });
     setSession(data);
     $("authPassword").value = "";
-    toast(authMode === "register" ? "Account created — welcome!" : `Welcome back, ${data.user.name}!`, "success");
+    toast(
+      authMode === "register"
+        ? data.user.organiserRequested
+          ? "Account created! Your organiser request was sent to the admin."
+          : "Account created — welcome!"
+        : `Welcome back, ${data.user.name}!`,
+      "success"
+    );
     await startApp();
   });
 });
@@ -139,7 +146,36 @@ function renderHeader() {
   $("navUser").textContent = `${u.name} · ${u.role}`;
   $("welcomeTitle").textContent = `Welcome, ${u.name}`;
   $("userNameInput").value = u.name;
+  const pending = u.role === "attendee" && u.organiserRequested;
+  $("organiserNotice").classList.toggle("hidden", !pending);
+  $("organiserNotice").textContent = pending
+    ? "⏳ Your organiser request is waiting for admin approval. Log in again after it's approved."
+    : "";
+  $("organiserRequestBox").classList.toggle("hidden", u.role !== "attendee" || u.organiserRequested);
 }
+
+$("passwordForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const btn = $("passwordForm").querySelector("button");
+  busy(btn, async () => {
+    if ($("newPassword").value !== $("newPassword2").value) throw new Error("The new passwords don't match.");
+    await api("/auth/password", {
+      method: "POST",
+      body: { currentPassword: $("currentPassword").value, newPassword: $("newPassword").value },
+    });
+    $("passwordForm").reset();
+    toast("Password updated.", "success");
+  });
+});
+
+$("requestOrganiserBtn").addEventListener("click", () =>
+  busy($("requestOrganiserBtn"), async () => {
+    const data = await api("/auth/request-organiser", { method: "POST" });
+    state.user = data.user;
+    renderHeader();
+    toast("Request sent to the admin.", "success");
+  })
+);
 
 function showView(name) {
   state.view = name;
@@ -153,14 +189,13 @@ function showView(name) {
 function refreshView() {
   if (state.view === "attendee") return Promise.all([loadEvents(), loadTickets()]);
   if (state.view === "organiser") return loadOrganiserStats();
-  if (state.view === "admin") return loadAdmin();
+  if (state.view === "admin") return Promise.all([loadAdmin(), loadUsers()]);
 }
 
 async function startApp() {
-  if (!state.user) {
-    const data = await api("/auth/me");
-    state.user = data.user;
-  }
+  // Always re-read the account: the admin may have changed this user's role since the last visit.
+  const data = await api("/auth/me");
+  state.user = data.user;
   $("authView").classList.add("hidden");
   $("appView").classList.remove("hidden");
   $("logoutBtn").classList.remove("hidden");
@@ -466,6 +501,8 @@ async function loadAdmin() {
     $("admEvents").textContent = counts.events;
     $("admTickets").textContent = counts.tickets;
     $("admFraud").textContent = counts.fraudAttempts;
+    $("pendingBadge").textContent = counts.pendingOrganisers ? `${counts.pendingOrganisers} waiting for approval` : "";
+    $("pendingBadge").classList.toggle("hidden", !counts.pendingOrganisers);
     $("adminLogsList").innerHTML = logs
       .map((l) => `<div class="log-item"><span class="muted small">${escapeHtml(new Date(l.createdAt).toLocaleString())}</span><br>${escapeHtml(l.message)}</div>`)
       .join("");
@@ -473,6 +510,63 @@ async function loadAdmin() {
     toast(err.message, "error");
   }
 }
+
+// ---------- Admin: users ----------
+let userSearchTimer;
+$("userSearch").addEventListener("input", () => {
+  clearTimeout(userSearchTimer);
+  userSearchTimer = setTimeout(loadUsers, 250);
+});
+
+async function loadUsers() {
+  try {
+    const { users } = await api(`/admin/users?q=${encodeURIComponent($("userSearch").value.trim())}`);
+    $("usersTable").innerHTML = users.length
+      ? users
+          .map((u) => {
+            const self = u.id === state.user.id;
+            const options = ["attendee", "organiser", "admin"]
+              .map((r) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${r}</option>`)
+              .join("");
+            return `<tr>
+              <td>${escapeHtml(u.name)}<br><span class="muted small">${escapeHtml(u.email)}</span>
+                ${u.organiserRequested ? `<br><span class="pending-tag">Wants to be an organiser</span>` : ""}</td>
+              <td>${u.tickets}</td>
+              <td><select class="role-select" data-user="${u.id}" ${self ? "disabled title='You cannot change your own role'" : ""}>${options}</select></td>
+              <td>${u.organiserRequested ? `<button class="btn-neon" type="button" data-approve="${u.id}">Approve</button>` : ""}</td>
+            </tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="4" class="muted">No users found.</td></tr>`;
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+async function setRole(userId, role) {
+  const { user } = await api(`/admin/users/${userId}`, { method: "PATCH", body: { role } });
+  toast(`${user.name} is now an ${user.role}.`, "success");
+  await Promise.all([loadUsers(), loadAdmin()]);
+}
+
+$("usersTable").addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-user]");
+  if (!sel) return;
+  const role = sel.value;
+  if (role === "admin" && !confirm("Give this user full admin access?")) {
+    loadUsers();
+    return;
+  }
+  setRole(sel.dataset.user, role).catch((err) => {
+    toast(err.message, "error");
+    loadUsers();
+  });
+});
+
+$("usersTable").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-approve]");
+  if (btn) busy(btn, () => setRole(btn.dataset.approve, "organiser"));
+});
 
 // Keep dashboards fresh while open (live crowd count / new fraud attempts).
 setInterval(() => {

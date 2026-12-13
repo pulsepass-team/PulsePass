@@ -15,16 +15,25 @@ function signToken(user) {
 }
 
 // Express middleware: attaches req.user or responds 401.
-function requireAuth(req, res, next) {
+// The role is read from the database (not the token), so when an admin promotes or demotes
+// someone it takes effect on their very next request.
+async function requireAuth(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: "Please log in first." });
+  let payload;
   try {
-    const payload = jwt.verify(token, secret("JWT_SECRET"));
-    req.user = { id: payload.sub, role: payload.role, name: payload.name };
-    next();
+    payload = jwt.verify(token, secret("JWT_SECRET"));
   } catch {
-    res.status(401).json({ error: "Session expired. Please log in again." });
+    return res.status(401).json({ error: "Session expired. Please log in again." });
+  }
+  try {
+    const { rows } = await require("./db").query("SELECT id, name, role FROM users WHERE id = $1", [payload.sub]);
+    if (!rows[0]) return res.status(401).json({ error: "Account no longer exists." });
+    req.user = rows[0];
+    next();
+  } catch (err) {
+    next(err);
   }
 }
 

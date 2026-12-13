@@ -22,7 +22,14 @@ class HttpError extends Error {
 }
 
 const str = (v, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
-const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role });
+const publicUser = (u) => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  role: u.role,
+  organiserRequested: !!u.organiser_requested,
+});
+const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
 const newTicketId = () => `TKT-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
 async function logFraud(message, ticketId = null) {
@@ -45,8 +52,11 @@ app.post(
     const name = str(req.body.name, 80);
     const email = str(req.body.email, 120).toLowerCase();
     const password = typeof req.body.password === "string" ? req.body.password : "";
-    // Demo convenience: anyone may sign up as organiser. Admins are only created from env vars.
-    const role = req.body.role === "organiser" ? "organiser" : "attendee";
+    // Everyone starts as an attendee. Asking to host events sends a request the admin approves.
+    // Set ALLOW_ORGANISER_SIGNUP=true to skip approval (handy for demos).
+    const wantsOrganiser = req.body.role === "organiser";
+    const instantOrganiser = wantsOrganiser && process.env.ALLOW_ORGANISER_SIGNUP === "true";
+    const role = instantOrganiser ? "organiser" : "attendee";
 
     if (!name || !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "Enter your name and a valid email.");
     if (password.length < 6) throw new HttpError(400, "Password must be at least 6 characters.");
@@ -56,8 +66,8 @@ app.post(
 
     const hash = await bcrypt.hash(password, 10);
     const { rows } = await db.query(
-      "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *",
-      [name, email, hash, role]
+      "INSERT INTO users (name, email, password_hash, role, organiser_requested) VALUES ($1, $2, $3, $4, $5) RETURNING *",
+      [name, email, hash, role, wantsOrganiser && !instantOrganiser]
     );
     res.status(201).json({ token: signToken(rows[0]), user: publicUser(rows[0]) });
   })
@@ -68,12 +78,61 @@ app.post(
   route(async (req, res) => {
     const email = str(req.body.email, 120).toLowerCase();
     const password = typeof req.body.password === "string" ? req.body.password : "";
+    const ip = clientIp(req);
+
+    // Brute-force protection: max 5 wrong passwords per account and 30 per IP in 15 minutes.
+    // Stored in the database so it works across all Vercel serverless instances.
+    const recent = await db.query(
+      `SELECT COUNT(*) FILTER (WHERE email = $1)::int AS by_email, COUNT(*) FILTER (WHERE ip = $2)::int AS by_ip
+       FROM login_attempts WHERE created_at > NOW() - INTERVAL '15 minutes' AND (email = $1 OR ip = $2)`,
+      [email, ip]
+    );
+    if (recent.rows[0].by_email >= LOGIN_MAX_PER_EMAIL || recent.rows[0].by_ip >= LOGIN_MAX_PER_IP) {
+      throw new HttpError(429, "Too many failed logins. Please wait 15 minutes and try again.");
+    }
+
     const { rows } = await db.query("SELECT * FROM users WHERE email = $1", [email]);
     const user = rows[0];
     if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+      await db.query("INSERT INTO login_attempts (email, ip) VALUES ($1, $2)", [email, ip]);
+      await db.query("DELETE FROM login_attempts WHERE created_at < NOW() - INTERVAL '1 day'");
+      if (recent.rows[0].by_email + 1 >= LOGIN_MAX_PER_EMAIL) {
+        await logFraud(`Login locked for ${email} after ${LOGIN_MAX_PER_EMAIL} wrong passwords (IP ${ip || "unknown"})`);
+      }
       throw new HttpError(401, "Wrong email or password.");
     }
+    await db.query("DELETE FROM login_attempts WHERE email = $1", [email]);
     res.json({ token: signToken(user), user: publicUser(user) });
+  })
+);
+
+const LOGIN_MAX_PER_EMAIL = 5;
+const LOGIN_MAX_PER_IP = 30;
+
+app.post(
+  "/api/auth/password",
+  requireAuth,
+  route(async (req, res) => {
+    const current = typeof req.body.currentPassword === "string" ? req.body.currentPassword : "";
+    const next = typeof req.body.newPassword === "string" ? req.body.newPassword : "";
+    if (next.length < 8) throw new HttpError(400, "New password must be at least 8 characters.");
+    if (next === current) throw new HttpError(400, "New password must be different from the current one.");
+    const { rows } = await db.query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
+    if (!rows[0] || !(await bcrypt.compare(current, rows[0].password_hash))) {
+      throw new HttpError(400, "Current password is wrong.");
+    }
+    await db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [await bcrypt.hash(next, 10), req.user.id]);
+    res.json({ ok: true });
+  })
+);
+
+app.post(
+  "/api/auth/request-organiser",
+  requireAuth,
+  route(async (req, res) => {
+    if (req.user.role !== "attendee") throw new HttpError(400, "You can already host events.");
+    const { rows } = await db.query("UPDATE users SET organiser_requested = TRUE WHERE id = $1 RETURNING *", [req.user.id]);
+    res.json({ user: publicUser(rows[0]) });
   })
 );
 
@@ -323,10 +382,47 @@ app.get(
          (SELECT COUNT(*) FROM users)::int AS users,
          (SELECT COUNT(*) FROM events)::int AS events,
          (SELECT COUNT(*) FROM tickets WHERE status <> 'refunded')::int AS tickets,
-         (SELECT COUNT(*) FROM fraud_logs)::int AS "fraudAttempts"`),
+         (SELECT COUNT(*) FROM fraud_logs)::int AS "fraudAttempts",
+         (SELECT COUNT(*) FROM users WHERE organiser_requested)::int AS "pendingOrganisers"`),
       db.query(`SELECT id, message, created_at AS "createdAt" FROM fraud_logs ORDER BY id DESC LIMIT 100`),
     ]);
     res.json({ counts: counts.rows[0], logs: logs.rows });
+  })
+);
+
+app.get(
+  "/api/admin/users",
+  requireAuth,
+  requireRole("admin"),
+  route(async (req, res) => {
+    const q = str(req.query.q, 80);
+    const { rows } = await db.query(
+      `SELECT u.id, u.name, u.email, u.role, u.organiser_requested AS "organiserRequested", u.created_at AS "createdAt",
+         (SELECT COUNT(*) FROM tickets t WHERE t.owner_id = u.id AND t.status <> 'refunded')::int AS tickets
+       FROM users u
+       WHERE ($1 = '' OR u.name ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%')
+       ORDER BY u.organiser_requested DESC, u.created_at DESC LIMIT 200`,
+      [q]
+    );
+    res.json({ users: rows });
+  })
+);
+
+app.patch(
+  "/api/admin/users/:id",
+  requireAuth,
+  requireRole("admin"),
+  route(async (req, res) => {
+    const id = Number(req.params.id);
+    const role = req.body.role;
+    if (!["attendee", "organiser", "admin"].includes(role)) throw new HttpError(400, "Unknown role.");
+    if (id === req.user.id) throw new HttpError(400, "You cannot change your own role.");
+    const { rows } = await db.query(
+      "UPDATE users SET role = $1, organiser_requested = FALSE WHERE id = $2 RETURNING *",
+      [role, id]
+    );
+    if (!rows[0]) throw new HttpError(404, "User not found.");
+    res.json({ user: publicUser(rows[0]) });
   })
 );
 

@@ -45,6 +45,9 @@ pulsepass/
 - Organisers only see and scan their own events. The dashboard has a per-event table and refreshes every 10 s
 - Admin panel: user, event, ticket and blocked-scan counts, plus a fraud log with timestamps
 - Toast messages, loading states on buttons, mobile layout, nicer printed ticket
+- **Organiser approval:** people who sign up to host events start as attendees. The admin approves them in **Admin → Users** (or changes anyone's role there)
+- **Change password** under *Account & security*
+- **Login protection:** 5 wrong passwords lock that account for 15 minutes (30 per IP). Lockouts appear in the admin's security log
 
 ---
 
@@ -204,7 +207,9 @@ Update later with: `git pull && npm ci --omit=dev && pm2 restart pulsepass`.
 | Method | Path | Who | What |
 |---|---|---|---|
 | POST | `/api/auth/register` | anyone | `{name, email, password, role: attendee\|organiser}` |
-| POST | `/api/auth/login` | anyone | `{email, password}` → `{token, user}` |
+| POST | `/api/auth/login` | anyone | `{email, password}` → `{token, user}` (5 failures → 15 min lock) |
+| POST | `/api/auth/password` | logged in | `{currentPassword, newPassword}` |
+| POST | `/api/auth/request-organiser` | attendee | ask the admin for organiser access |
 | GET/PATCH | `/api/auth/me` | logged in | get / rename current user |
 | GET | `/api/events?q=` | anyone | list and search events |
 | POST | `/api/events` | organiser, admin | create an event |
@@ -215,9 +220,12 @@ Update later with: `git pull && npm ci --omit=dev && pm2 restart pulsepass`.
 | POST | `/api/scan` | organiser, admin | `{token}` → verify and check in |
 | GET | `/api/stats/organiser` | organiser, admin | sales dashboard |
 | GET | `/api/admin/overview` | admin | totals and fraud log |
+| GET | `/api/admin/users?q=` | admin | list and search users |
+| PATCH | `/api/admin/users/:id` | admin | `{role}` approve organiser / change role |
 
 Logged-in requests send `Authorization: Bearer <token>`.
 
 ## Notes
 - Payments are **sandbox only**. No real card is charged and card numbers are not stored. For real payments, connect a gateway (e.g. Stripe, or a local one like PayFast/JazzCash/Easypaisa) in `POST /api/orders`.
-- Sign-up as "organiser" is open for demo purposes. For a real launch, let only the admin promote users to organiser.
+- Organisers need admin approval. For demos, set `ALLOW_ORGANISER_SIGNUP=true` to skip it.
+- **After deploying, log in as admin and change the admin password** (Account & security), especially if you kept the default `admin12345`.

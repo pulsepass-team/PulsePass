@@ -45,7 +45,7 @@
           <label for="authRole">I want to</label>
           <select id="authRole">
             <option value="attendee">Buy tickets (Attendee)</option>
-            <option value="organiser">Host events (Organiser)</option>
+            <option value="organiser">Host events (Organiser — needs admin approval)</option>
           </select>
         </div>
 
@@ -65,6 +65,27 @@
           <input id="userNameInput" type="text" placeholder="Your name" aria-label="Your name" />
           <button class="btn-cyan" type="submit">Update name</button>
         </form>
+        <div id="organiserNotice" class="notice hidden"></div>
+        <details class="account-panel">
+          <summary>Account &amp; security</summary>
+          <div class="account-grid">
+            <form id="passwordForm">
+              <h3>Change password</h3>
+              <label for="currentPassword">Current password</label>
+              <input id="currentPassword" type="password" autocomplete="current-password" required />
+              <label for="newPassword">New password (min 8 characters)</label>
+              <input id="newPassword" type="password" autocomplete="new-password" minlength="8" required />
+              <label for="newPassword2">Repeat new password</label>
+              <input id="newPassword2" type="password" autocomplete="new-password" minlength="8" required />
+              <button class="btn-cyan" type="submit">Update password</button>
+            </form>
+            <div id="organiserRequestBox" class="hidden">
+              <h3>Host your own events</h3>
+              <p class="muted">Ask the admin for organiser access to publish events, see sales and scan tickets.</p>
+              <button id="requestOrganiserBtn" class="btn-purple" type="button">Request organiser access</button>
+            </div>
+          </div>
+        </details>
       </section>
 
       <nav class="view-tabs" id="viewTabs"></nav>
@@ -204,6 +225,24 @@
             <div class="stat-tile"><span class="muted">Active tickets</span><h3 id="admTickets">0</h3></div>
             <div class="stat-tile"><span class="muted">Blocked scans</span><h3 id="admFraud">0</h3></div>
           </div>
+        </section>
+
+        <section class="card">
+          <div class="flex-between">
+            <h2>Users <span id="pendingBadge" class="hot hidden"></span></h2>
+            <input id="userSearch" class="search" type="search" placeholder="Search name or email…" aria-label="Search users" />
+          </div>
+          <p class="muted">Approve organiser requests or change anyone's role. Changes apply immediately.</p>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>User</th><th>Tickets</th><th>Role</th><th></th></tr></thead>
+              <tbody id="usersTable"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Fraud &amp; Security Log</h2>
           <div id="adminLogsList" class="logs-box"></div>
         </section>
       </div>
