@@ -20,9 +20,20 @@ function parseDbUrl(raw) {
   let s = String(raw || "").trim();
   s = s.replace(/^(DATABASE_URL|POSTGRES_URL)\s*=\s*/i, "").trim();
   s = s.replace(/^["'`]+|["'`]+$/g, "").trim();
+  // Also accept the link inside other formats Supabase shows, e.g. jdbc:postgresql://... or
+  // psql "postgresql://...": take the postgres link wherever it starts.
+  const found = s.search(/postgres(?:ql)?:\/\//i);
+  if (found > 0) s = s.slice(found).replace(/["'`]\s*$/, "").trim();
   const m = s.match(/^(postgres(?:ql)?):\/\/(.*)$/is);
   if (!m) {
-    const err = new Error("DATABASE_URL must start with postgresql://");
+    // Say what kind of value it is, without ever showing it.
+    let kind = "something that is not a database link";
+    if (!s) kind = "an empty value";
+    else if (/^https?:\/\/[^/]*supabase\.co/i.test(s)) kind = "the Supabase project web address (https://….supabase.co), not the database link";
+    else if (/^https?:\/\//i.test(s)) kind = "a web address (https://…), not a database link";
+    else if (/^(eyJ|sb_(publishable|secret)_)/.test(s)) kind = "a Supabase API key, not the database link";
+    else if (/(^|\s)host=/i.test(s)) kind = "connection settings (host=… port=…), not a link";
+    const err = new Error(`DATABASE_URL contains ${kind}. It must start with postgresql://`);
     err.code = "BAD_DATABASE_URL";
     throw err;
   }
@@ -52,8 +63,8 @@ function parseDbUrl(raw) {
   const password = colon === -1 ? "" : dec(userinfo.slice(colon + 1));
   const params = new URLSearchParams(hm[4] || "");
   return {
-    user,
-    password,
+    user: user || params.get("user") || "",
+    password: password || params.get("password") || "",
     host: hm[1],
     port: hm[2] ? Number(hm[2]) : 5432,
     database: dec(hm[3] || "") || "postgres",
