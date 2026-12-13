@@ -13,23 +13,68 @@ let readyPromise = null;
 // which Node does not know, so strict checking would fail with "self-signed certificate in certificate chain".
 // We keep the connection encrypted and skip the CA check. Local databases (VPS / your PC) use no SSL.
 // Override with DB_SSL=false (never use SSL) or DB_SSL=strict (encrypt and verify the certificate).
-function connectionOptions(rawUrl) {
-  let url;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new Error(
-      "DATABASE_URL is not a valid URL. If your database password has symbols like @ # / ? %, " +
-        "reset it to letters and numbers only, or URL-encode it."
-    );
+// Reads a postgres:// link written by hand or pasted into Vercel, forgiving the usual mistakes:
+// spaces/line breaks, surrounding quotes, a pasted "DATABASE_URL=" prefix, and passwords containing
+// symbols such as @ # / ? % (which break normal URL parsing). The password is split at the LAST "@".
+function parseDbUrl(raw) {
+  let s = String(raw || "").trim();
+  s = s.replace(/^(DATABASE_URL|POSTGRES_URL)\s*=\s*/i, "").trim();
+  s = s.replace(/^["'`]+|["'`]+$/g, "").trim();
+  const m = s.match(/^(postgres(?:ql)?):\/\/(.*)$/is);
+  if (!m) {
+    const err = new Error("DATABASE_URL must start with postgresql://");
+    err.code = "BAD_DATABASE_URL";
+    throw err;
   }
-  const isLocal = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
-  url.searchParams.delete("sslmode"); // SSL is decided below, not by the URL
+  let rest = m[2];
+  const at = rest.lastIndexOf("@");
+  let userinfo = "";
+  if (at !== -1) {
+    userinfo = rest.slice(0, at);
+    rest = rest.slice(at + 1);
+  }
+  // rest = host[:port][/database][?params]
+  const hm = rest.match(/^([^/:?#]+)(?::(\d+))?(?:\/([^?#]*))?(?:\?([^#]*))?/);
+  if (!hm || /\s/.test(hm[1])) {
+    const err = new Error("DATABASE_URL has no valid host after the @");
+    err.code = "BAD_DATABASE_URL";
+    throw err;
+  }
+  const colon = userinfo.indexOf(":");
+  const dec = (v) => {
+    try {
+      return decodeURIComponent(v);
+    } catch {
+      return v; // a literal % in the password
+    }
+  };
+  const user = dec(colon === -1 ? userinfo : userinfo.slice(0, colon));
+  const password = colon === -1 ? "" : dec(userinfo.slice(colon + 1));
+  const params = new URLSearchParams(hm[4] || "");
+  return {
+    user,
+    password,
+    host: hm[1],
+    port: hm[2] ? Number(hm[2]) : 5432,
+    database: dec(hm[3] || "") || "postgres",
+    params,
+  };
+}
+
+// Hosted databases (Supabase, Neon, ...) need SSL. Supabase signs its certificates with its own CA,
+// which Node does not know, so strict checking would fail with "self-signed certificate in certificate chain".
+// We keep the connection encrypted and skip the CA check. Local databases (VPS / your PC) use no SSL.
+// Override with DB_SSL=false (never use SSL) or DB_SSL=strict (encrypt and verify the certificate).
+function connectionOptions(rawUrl) {
+  const c = parseDbUrl(rawUrl);
+  const isLocal = ["localhost", "127.0.0.1", "::1"].includes(c.host);
+  const mode = (process.env.DB_SSL || "").trim();
   let ssl;
-  if (process.env.DB_SSL === "false" || (isLocal && process.env.DB_SSL !== "strict")) ssl = false;
-  else if (process.env.DB_SSL === "strict") ssl = { rejectUnauthorized: true };
+  if (mode === "false" || (isLocal && mode !== "strict")) ssl = false;
+  else if (mode === "strict") ssl = { rejectUnauthorized: true };
   else ssl = { rejectUnauthorized: false };
-  return { connectionString: url.toString(), ssl };
+  // Separate fields (not a connection string), so any character in the password is safe.
+  return { user: c.user, password: c.password, host: c.host, port: c.port, database: c.database, ssl, connectionTimeoutMillis: 10000 };
 }
 
 async function createBackend() {
@@ -167,8 +212,11 @@ function diagnose(err) {
   const code = err && err.code;
   const msg = String((err && err.message) || "");
   let host = "";
+  let password = "";
   try {
-    host = new URL(process.env.DATABASE_URL || process.env.POSTGRES_URL || "").hostname;
+    const c = parseDbUrl(process.env.DATABASE_URL || process.env.POSTGRES_URL || "");
+    host = c.host;
+    password = c.password;
   } catch {}
   const isSupabaseDirect = /^db\.[a-z0-9]+\.supabase\.co$/.test(host);
 
@@ -176,12 +224,18 @@ function diagnose(err) {
     return { problem: "DATABASE_URL is not set", fix: "In Vercel → Settings → Environment Variables, add DATABASE_URL (the Supabase Transaction pooler link) for the Production environment, then Redeploy." };
   if (/must be set in production/.test(msg))
     return { problem: msg, fix: "Add the missing variable in Vercel → Settings → Environment Variables (Production), then Redeploy." };
-  if (/not a valid URL/.test(msg))
-    return { problem: "DATABASE_URL is not a valid link", fix: "Your database password probably contains symbols like @ # / ?. Reset it in Supabase to letters and numbers only, update DATABASE_URL, then Redeploy." };
+  if (code === "BAD_DATABASE_URL")
+    return { problem: msg, fix: "In Supabase click Connect → Transaction pooler and copy the link again. Paste only the link into DATABASE_URL (no quotes, no DATABASE_URL=), put your password in place of [YOUR-PASSWORD], then Redeploy." };
+  if (/^\[?YOUR[-_ ]PASSWORD\]?$/i.test(password))
+    return { problem: "DATABASE_URL still contains the placeholder [YOUR-PASSWORD]", fix: "Replace [YOUR-PASSWORD] (including the brackets) with your real Supabase database password, then Redeploy." };
   if (isSupabaseDirect)
     return { problem: `DATABASE_URL uses Supabase's direct connection (${host}), which Vercel cannot reach`, fix: "In Supabase click Connect → Transaction pooler, copy that link (port 6543, host ...pooler.supabase.com), put your password in it, update DATABASE_URL, then Redeploy." };
   if (code === "28P01" || /password authentication failed/i.test(msg))
-    return { problem: "Wrong database password in DATABASE_URL", fix: "Reset the password in Supabase → Project Settings → Database (letters and numbers only), put it in DATABASE_URL in place of [YOUR-PASSWORD], then Redeploy." };
+    return {
+      problem: "Wrong database password in DATABASE_URL",
+      fix: (/^\[.*\]$/.test(password) ? "Remove the [ ] brackets around your password — they are not part of it. " : "") +
+        "If you forgot it, reset the password in Supabase → Project Settings → Database, put it in DATABASE_URL in place of [YOUR-PASSWORD], then Redeploy.",
+    };
   if (/tenant or user not found/i.test(msg))
     return { problem: "Supabase does not recognise the user name in DATABASE_URL", fix: "Copy the Transaction pooler link from Supabase → Connect again. The user name must look like postgres.abcdefghijk (with the dot and project id)." };
   if (["ENOTFOUND", "EAI_AGAIN"].includes(code))
@@ -197,6 +251,7 @@ function diagnose(err) {
 
 module.exports = {
   diagnose,
+  parseDbUrl,
   ready,
   query: async (text, params) => (await ready()).query(text, params),
   tx: async (fn) => (await ready()).tx(fn),
