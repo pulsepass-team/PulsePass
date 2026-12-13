@@ -66,6 +66,45 @@ async function busy(button, fn) {
   }
 }
 
+// ---------- Password fields: show/hide + Caps Lock warning ----------
+// Phones auto-capitalise and autocorrect, and Caps Lock is easy to miss: both make a correct
+// password look "wrong". Every password box gets an eye button and a Caps Lock hint.
+document.querySelectorAll('input[type="password"]').forEach((input) => {
+  input.setAttribute("autocapitalize", "none");
+  input.setAttribute("autocorrect", "off");
+  input.spellcheck = false;
+
+  const wrap = document.createElement("div");
+  wrap.className = "pw-wrap";
+  input.parentNode.insertBefore(wrap, input);
+  wrap.appendChild(input);
+
+  const eye = document.createElement("button");
+  eye.type = "button";
+  eye.className = "pw-toggle";
+  eye.textContent = "Show";
+  eye.setAttribute("aria-label", "Show password");
+  eye.addEventListener("click", () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    eye.textContent = show ? "Hide" : "Show";
+    eye.setAttribute("aria-label", show ? "Hide password" : "Show password");
+    input.focus();
+  });
+  wrap.appendChild(eye);
+
+  const caps = document.createElement("p");
+  caps.className = "caps-warning hidden";
+  caps.textContent = "⚠ Caps Lock is on — passwords are case-sensitive.";
+  wrap.after(caps);
+  const check = (e) => {
+    if (e.getModifierState) caps.classList.toggle("hidden", !e.getModifierState("CapsLock"));
+  };
+  input.addEventListener("keydown", check);
+  input.addEventListener("keyup", check);
+  input.addEventListener("blur", () => caps.classList.add("hidden"));
+});
+
 // ---------- Auth ----------
 let authMode = "login";
 
@@ -83,11 +122,12 @@ document.querySelectorAll(".tab").forEach((tab) =>
 $("authForm").addEventListener("submit", (e) => {
   e.preventDefault();
   busy($("authSubmit"), async () => {
-    const body = { email: $("authEmail").value, password: $("authPassword").value };
+    const body = { email: $("authEmail").value.trim().toLowerCase(), password: $("authPassword").value };
     if (authMode === "register") Object.assign(body, { name: $("authName").value, role: $("authRole").value });
     const data = await api(`/auth/${authMode}`, { method: "POST", body });
     setSession(data);
     $("authPassword").value = "";
+    $("authPassword").type = "password";
     toast(
       authMode === "register"
         ? data.user.organiserRequested
@@ -530,10 +570,15 @@ async function loadUsers() {
               .join("");
             return `<tr>
               <td>${escapeHtml(u.name)}<br><span class="muted small">${escapeHtml(u.email)}</span>
-                ${u.organiserRequested ? `<br><span class="pending-tag">Wants to be an organiser</span>` : ""}</td>
+                ${u.organiserRequested ? `<br><span class="pending-tag">Wants to be an organiser</span>` : ""}
+                ${u.locked ? `<br><span class="pending-tag">🔒 Locked (too many wrong passwords)</span>` : ""}</td>
               <td>${u.tickets}</td>
               <td><select class="role-select" data-user="${u.id}" ${self ? "disabled title='You cannot change your own role'" : ""}>${options}</select></td>
-              <td>${u.organiserRequested ? `<button class="btn-neon" type="button" data-approve="${u.id}">Approve</button>` : ""}</td>
+              <td class="row-actions">
+                ${u.organiserRequested ? `<button class="btn-neon" type="button" data-approve="${u.id}">Approve</button>` : ""}
+                ${u.locked ? `<button class="btn-cyan" type="button" data-unlock="${u.id}">Unlock</button>` : ""}
+                ${self ? "" : `<button class="btn-ghost" type="button" data-reset="${u.id}" data-name="${escapeHtml(u.name)}">Reset password</button>`}
+              </td>
             </tr>`;
           })
           .join("")
@@ -564,8 +609,27 @@ $("usersTable").addEventListener("change", (e) => {
 });
 
 $("usersTable").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-approve]");
-  if (btn) busy(btn, () => setRole(btn.dataset.approve, "organiser"));
+  const approve = e.target.closest("[data-approve]");
+  if (approve) return busy(approve, () => setRole(approve.dataset.approve, "organiser"));
+
+  const unlock = e.target.closest("[data-unlock]");
+  if (unlock)
+    return busy(unlock, async () => {
+      const { user } = await api(`/admin/users/${unlock.dataset.unlock}/unlock`, { method: "POST" });
+      toast(`${user.name} can log in again.`, "success");
+      await loadUsers();
+    });
+
+  const reset = e.target.closest("[data-reset]");
+  if (reset) {
+    const pw = prompt(`New password for ${reset.dataset.name} (min 8 characters). Tell them the new password yourself.`);
+    if (pw === null) return;
+    busy(reset, async () => {
+      const { user } = await api(`/admin/users/${reset.dataset.reset}/reset-password`, { method: "POST", body: { newPassword: pw } });
+      toast(`Password for ${user.name} changed and account unlocked.`, "success");
+      await loadUsers();
+    });
+  }
 });
 
 // Keep dashboards fresh while open (live crowd count / new fraud attempts).

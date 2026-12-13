@@ -80,13 +80,32 @@ async function createBackend() {
   };
 }
 
+// Values pasted into Vercel often carry a stray space or line break: trim them.
+const adminEmailFromEnv = () => (process.env.ADMIN_EMAIL || "admin@pulsepass.local").trim().toLowerCase();
+const adminPasswordFromEnv = () => (process.env.ADMIN_PASSWORD || "admin12345").trim();
+
+// ADMIN_RESET_PASSWORD=true: on start, (re)set the ADMIN_EMAIL account to admin with ADMIN_PASSWORD
+// and clear its login lock. Use it when you are locked out, then remove the variable again.
+async function resetAdmin(db) {
+  if (process.env.ADMIN_RESET_PASSWORD !== "true") return;
+  const bcrypt = require("bcryptjs");
+  const email = adminEmailFromEnv();
+  const hash = await bcrypt.hash(adminPasswordFromEnv(), 10);
+  const upd = await db.query("UPDATE users SET password_hash = $1, role = 'admin' WHERE email = $2 RETURNING id", [hash, email]);
+  if (!upd.rows.length) {
+    await db.query("INSERT INTO users (name, email, password_hash, role) VALUES ('Platform Admin', $1, $2, 'admin')", [email, hash]);
+  }
+  await db.query("DELETE FROM login_attempts WHERE email = $1", [email]);
+  console.warn(`[db] ADMIN_RESET_PASSWORD is on: admin ${email} reset. Remove this variable once you can log in.`);
+}
+
 async function seed(db) {
   const { rows } = await db.query("SELECT COUNT(*)::int AS n FROM users");
   if (rows[0].n > 0) return;
 
   const bcrypt = require("bcryptjs");
-  const adminEmail = (process.env.ADMIN_EMAIL || "admin@pulsepass.local").toLowerCase();
-  const adminPassword = process.env.ADMIN_PASSWORD || "admin12345";
+  const adminEmail = adminEmailFromEnv();
+  const adminPassword = adminPasswordFromEnv();
   const hash = await bcrypt.hash(adminPassword, 10);
   const admin = await db.query(
     "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, 'admin') RETURNING id",
@@ -124,6 +143,7 @@ function ready() {
       backend = await createBackend();
       await backend.exec(SCHEMA);
       await seed(backend);
+      await resetAdmin(backend);
       console.log(`[db] Ready (${backend.kind}).`);
       return backend;
     })().catch((err) => {

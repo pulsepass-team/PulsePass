@@ -48,6 +48,7 @@ pulsepass/
 - **Organiser approval:** people who sign up to host events start as attendees. The admin approves them in **Admin → Users** (or changes anyone's role there)
 - **Change password** under *Account & security*
 - **Login protection:** 5 wrong passwords lock that account for 15 minutes (30 per IP). Lockouts appear in the admin's security log
+- **Password help:** Show/Hide button, Caps Lock warning, no auto-capitalising on phones, spaces at the start/end ignored, a "tries left" counter, and admin **Unlock** / **Reset password** buttons
 
 ---
 
@@ -145,6 +146,13 @@ Keep the connection string secret. It contains your database password.
 From now on, every `git push` to `main` redeploys the site automatically.
 
 > **Tip:** Vercel can also create the database for you: Project → **Storage** → **Create Database** → **Supabase** or **Neon**. It adds a `POSTGRES_URL` variable, which the app also reads, so you can skip `DATABASE_URL`. Redeploy after connecting it.
+
+### Forgot the admin password / admin account locked?
+1. In Vercel → **Settings → Environment Variables**, set `ADMIN_EMAIL` and the new `ADMIN_PASSWORD`, and add `ADMIN_RESET_PASSWORD` = `true`.
+2. **Deployments → ⋯ → Redeploy**, then log in with the new password.
+3. **Delete `ADMIN_RESET_PASSWORD`** again (otherwise the password is reset on every restart).
+
+Other users who forget their password or get locked out: the admin uses **Unlock** or **Reset password** in **Admin → Users**.
 
 ### If something goes wrong
 | What you see | Fix |

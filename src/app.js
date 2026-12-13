@@ -30,6 +30,15 @@ const publicUser = (u) => ({
   organiserRequested: !!u.organiser_requested,
 });
 const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+// Passwords are case-sensitive (as everywhere). Spaces at the start/end, though, are almost always
+// an accident (copy-paste, autofill), so new passwords are saved without them, and logins also
+// accept the password without them (accounts made before this change may contain them).
+const readPassword = (v) => (typeof v === "string" ? v.slice(0, 200) : "");
+async function passwordMatches(password, hash) {
+  if (await bcrypt.compare(password, hash)) return true;
+  const trimmed = password.trim();
+  return trimmed !== password && trimmed.length > 0 && bcrypt.compare(trimmed, hash);
+}
 const newTicketId = () => `TKT-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 
 async function logFraud(message, ticketId = null) {
@@ -51,7 +60,7 @@ app.post(
   route(async (req, res) => {
     const name = str(req.body.name, 80);
     const email = str(req.body.email, 120).toLowerCase();
-    const password = typeof req.body.password === "string" ? req.body.password : "";
+    const password = readPassword(req.body.password).trim();
     // Everyone starts as an attendee. Asking to host events sends a request the admin approves.
     // Set ALLOW_ORGANISER_SIGNUP=true to skip approval (handy for demos).
     const wantsOrganiser = req.body.role === "organiser";
@@ -77,7 +86,7 @@ app.post(
   "/api/auth/login",
   route(async (req, res) => {
     const email = str(req.body.email, 120).toLowerCase();
-    const password = typeof req.body.password === "string" ? req.body.password : "";
+    const password = readPassword(req.body.password);
     const ip = clientIp(req);
 
     // Brute-force protection: max 5 wrong passwords per account and 30 per IP in 15 minutes.
@@ -88,18 +97,24 @@ app.post(
       [email, ip]
     );
     if (recent.rows[0].by_email >= LOGIN_MAX_PER_EMAIL || recent.rows[0].by_ip >= LOGIN_MAX_PER_IP) {
-      throw new HttpError(429, "Too many failed logins. Please wait 15 minutes and try again.");
+      throw new HttpError(429, "Too many failed logins. Please wait 15 minutes, or ask the admin to unlock your account.");
     }
 
     const { rows } = await db.query("SELECT * FROM users WHERE email = $1", [email]);
     const user = rows[0];
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+    if (!user || !(await passwordMatches(password, user.password_hash))) {
       await db.query("INSERT INTO login_attempts (email, ip) VALUES ($1, $2)", [email, ip]);
       await db.query("DELETE FROM login_attempts WHERE created_at < NOW() - INTERVAL '1 day'");
       if (recent.rows[0].by_email + 1 >= LOGIN_MAX_PER_EMAIL) {
         await logFraud(`Login locked for ${email} after ${LOGIN_MAX_PER_EMAIL} wrong passwords (IP ${ip || "unknown"})`);
       }
-      throw new HttpError(401, "Wrong email or password.");
+      const left = LOGIN_MAX_PER_EMAIL - (recent.rows[0].by_email + 1);
+      throw new HttpError(
+        401,
+        left > 0
+          ? `Wrong email or password. Passwords are case-sensitive (check Caps Lock). ${left} ${left === 1 ? "try" : "tries"} left before a 15-minute lock.`
+          : "Wrong email or password. This account is now locked for 15 minutes."
+      );
     }
     await db.query("DELETE FROM login_attempts WHERE email = $1", [email]);
     res.json({ token: signToken(user), user: publicUser(user) });
@@ -113,13 +128,13 @@ app.post(
   "/api/auth/password",
   requireAuth,
   route(async (req, res) => {
-    const current = typeof req.body.currentPassword === "string" ? req.body.currentPassword : "";
-    const next = typeof req.body.newPassword === "string" ? req.body.newPassword : "";
+    const current = readPassword(req.body.currentPassword);
+    const next = readPassword(req.body.newPassword).trim();
     if (next.length < 8) throw new HttpError(400, "New password must be at least 8 characters.");
     if (next === current) throw new HttpError(400, "New password must be different from the current one.");
     const { rows } = await db.query("SELECT password_hash FROM users WHERE id = $1", [req.user.id]);
-    if (!rows[0] || !(await bcrypt.compare(current, rows[0].password_hash))) {
-      throw new HttpError(400, "Current password is wrong.");
+    if (!rows[0] || !(await passwordMatches(current, rows[0].password_hash))) {
+      throw new HttpError(400, "Current password is wrong (passwords are case-sensitive).");
     }
     await db.query("UPDATE users SET password_hash = $1 WHERE id = $2", [await bcrypt.hash(next, 10), req.user.id]);
     res.json({ ok: true });
@@ -398,7 +413,9 @@ app.get(
     const q = str(req.query.q, 80);
     const { rows } = await db.query(
       `SELECT u.id, u.name, u.email, u.role, u.organiser_requested AS "organiserRequested", u.created_at AS "createdAt",
-         (SELECT COUNT(*) FROM tickets t WHERE t.owner_id = u.id AND t.status <> 'refunded')::int AS tickets
+         (SELECT COUNT(*) FROM tickets t WHERE t.owner_id = u.id AND t.status <> 'refunded')::int AS tickets,
+         (SELECT COUNT(*) FROM login_attempts a WHERE a.email = u.email
+            AND a.created_at > NOW() - INTERVAL '15 minutes')::int >= ${LOGIN_MAX_PER_EMAIL} AS locked
        FROM users u
        WHERE ($1 = '' OR u.name ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%')
        ORDER BY u.organiser_requested DESC, u.created_at DESC LIMIT 200`,
@@ -422,6 +439,36 @@ app.patch(
       [role, id]
     );
     if (!rows[0]) throw new HttpError(404, "User not found.");
+    res.json({ user: publicUser(rows[0]) });
+  })
+);
+
+// Admin help for "I forgot my password" / "I'm locked out".
+app.post(
+  "/api/admin/users/:id/reset-password",
+  requireAuth,
+  requireRole("admin"),
+  route(async (req, res) => {
+    const next = readPassword(req.body.newPassword).trim();
+    if (next.length < 8) throw new HttpError(400, "New password must be at least 8 characters.");
+    const { rows } = await db.query("UPDATE users SET password_hash = $1 WHERE id = $2 RETURNING *", [
+      await bcrypt.hash(next, 10),
+      Number(req.params.id),
+    ]);
+    if (!rows[0]) throw new HttpError(404, "User not found.");
+    await db.query("DELETE FROM login_attempts WHERE email = $1", [rows[0].email]);
+    res.json({ user: publicUser(rows[0]) });
+  })
+);
+
+app.post(
+  "/api/admin/users/:id/unlock",
+  requireAuth,
+  requireRole("admin"),
+  route(async (req, res) => {
+    const { rows } = await db.query("SELECT * FROM users WHERE id = $1", [Number(req.params.id)]);
+    if (!rows[0]) throw new HttpError(404, "User not found.");
+    await db.query("DELETE FROM login_attempts WHERE email = $1", [rows[0].email]);
     res.json({ user: publicUser(rows[0]) });
   })
 );

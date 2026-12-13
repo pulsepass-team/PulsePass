@@ -4,6 +4,9 @@ process.env.PGLITE_DIR = "memory://";
 delete process.env.POSTGRES_URL;
 if (process.env.TEST_DATABASE_URL) process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 else delete process.env.DATABASE_URL;
+// Simulate a value pasted into Vercel with a stray space and line break.
+process.env.ADMIN_EMAIL = " Admin@PulsePass.local ";
+process.env.ADMIN_PASSWORD = " admin12345\n";
 const test = require("node:test");
 const assert = require("node:assert");
 const app = require("../src/app");
@@ -124,4 +127,30 @@ test("password change and login lockout", async () => {
   assert.equal((await call("/auth/login", { method: "POST", body: { email: "pw@test.com", password: "newsecret1" } })).status, 429);
   // other accounts still fine
   assert.equal((await call("/auth/login", { method: "POST", body: { email: "race@test.com", password: "secret1" } })).status, 200);
+});
+
+test("password typing mistakes and admin recovery", async () => {
+  // email case/spaces don't matter, password case does, stray spaces don't
+  const reg = await call("/auth/register", { method: "POST", body: { name: "Case", email: "Case@Test.com", password: " MyPass99 " } });
+  assert.equal(reg.status, 201);
+  assert.equal((await call("/auth/login", { method: "POST", body: { email: "  CASE@test.COM ", password: "MyPass99" } })).status, 200);
+  assert.equal((await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "MyPass99 " } })).status, 200);
+  const wrongCase = await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "mypass99" } });
+  assert.equal(wrongCase.status, 401);
+  assert.match(wrongCase.data.error, /case-sensitive.*4 tries left/);
+
+  // lock the account, admin sees it, unlocks it
+  for (let i = 0; i < 4; i++) await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "x" } });
+  assert.equal((await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "MyPass99" } })).status, 429);
+  const admin = (await call("/auth/login", { method: "POST", body: { email: "admin@pulsepass.local", password: "admin12345" } })).data.token;
+  const u = (await call("/admin/users?q=case@test", { token: admin })).data.users[0];
+  assert.equal(u.locked, true);
+  assert.equal((await call(`/admin/users/${u.id}/unlock`, { method: "POST", token: admin })).status, 200);
+  assert.equal((await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "MyPass99" } })).status, 200);
+
+  // admin resets a forgotten password
+  assert.equal((await call(`/admin/users/${u.id}/reset-password`, { method: "POST", token: admin, body: { newPassword: "short" } })).status, 400);
+  assert.equal((await call(`/admin/users/${u.id}/reset-password`, { method: "POST", token: admin, body: { newPassword: "Fresh2026!" } })).status, 200);
+  assert.equal((await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "Fresh2026!" } })).status, 200);
+  assert.equal((await call(`/admin/users/${u.id}/reset-password`, { method: "POST", token: u.id && (await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "Fresh2026!" } })).data.token, body: { newPassword: "Hacker2026" } })).status, 403);
 });
