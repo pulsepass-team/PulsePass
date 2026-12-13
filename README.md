@@ -1,6 +1,21 @@
-# PulsePass — Neon Event Ticketing
+# PulsePass — Events in Islamabad & Rawalpindi
 
-Event ticketing with sandbox checkout, rotating 30-second QR tickets, gate scanning, refunds and organiser/admin dashboards.
+A twin-city event marketplace: announcers publish events in Islamabad or Rawalpindi, anyone can browse them without an account, and people book tickets with live QR codes that work offline.
+
+## What's in v4
+
+| For visitors | For announcers | For admins |
+|---|---|---|
+| Browse without signing in · city switch (Islamabad / Rawalpindi / both) · search by event, venue or sector (F-7, Saddar…) · category chips with counts · date (today / weekend / 7 / 30 days) · price (free / under 1,000 / under 3,000) · sort (soonest, selling fast, price, newest) · save events (heart) · share links · add to calendar · Google Maps directions · light & dark mode · mobile bottom navigation | Instant announcer account · event form with city, area suggestions, start/end time, free or paid tickets and a live preview · edit events · cancel with automatic refunds · download guest list (CSV) · sales, revenue, check-in dashboard · gate scanner (camera or paste) | People search, roles, approve announcers, unlock accounts, reset passwords · security log |
+
+Design: warm neutral base, one deep-teal colour for every action, amber only for urgency (few seats left, held seats), green/red only for success/danger; each category has its own muted colour for quick scanning.
+
+Set `ORGANISER_APPROVAL=true` if new announcers should wait for admin approval (default: instant).
+
+### New API routes
+- `GET /api/events?q=&city=&category=&when=&price=&sort=&page=&limit=&ids=` → `{events, total, page, hasMore}`
+- `GET /api/meta` → cities, categories, counts · `GET /api/events/:id` → one event
+- `PATCH /api/events/:id` (owner/admin) · `POST /api/events/:id/cancel` (refunds everyone) · `GET /api/events/:id/attendees.csv`
 
 **Stack:** HTML/CSS/JS frontend · Node.js + Express API · PostgreSQL database · deploys to Vercel (or any Linux server).
 
@@ -249,5 +264,5 @@ Logged-in requests send `Authorization: Bearer <token>`.
 
 ## Notes
 - Payments are **sandbox only**. No real card is charged and card numbers are not stored. For real payments, connect a gateway (e.g. Stripe, or a local one like PayFast/JazzCash/Easypaisa) in `POST /api/orders`.
-- Organisers need admin approval. For demos, set `ALLOW_ORGANISER_SIGNUP=true` to skip it.
+- Announcers (organisers) are approved instantly. Set `ORGANISER_APPROVAL=true` to require admin approval.
 - **After deploying, log in as admin and change the admin password** (Account & security), especially if you kept the default `admin12345`.

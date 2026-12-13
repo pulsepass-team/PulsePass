@@ -243,28 +243,52 @@ async function seed(db) {
   );
   const adminId = admin.rows[0].id;
 
-  const now = Date.now();
-  const day = 24 * 60 * 60 * 1000;
-  await db.query(
-    `INSERT INTO events (title, venue, description, ticket_type, price, seat_limit, starts_at, organiser_id) VALUES
-     ($1, $2, $3, 'VIP', 1500, 30, $4, $9),
-     ($5, $6, $7, 'General', 800, 50, $8, $9)`,
-    [
-      "Cyberpunk Music Fest",
-      "Main Auditorium",
-      "Synthwave headliners, neon light show and a VIP lounge.",
-      new Date(now + 14 * day).toISOString(),
-      "AI & Web Hackathon",
-      "Seminar Hall",
-      "24-hour build sprint with mentors, prizes and free food.",
-      new Date(now + 21 * day).toISOString(),
-      adminId,
-    ]
-  );
+  await seedDemoEvents(db, adminId);
   await db.query("INSERT INTO fraud_logs (message) VALUES ($1)", [
     "System initialized. Monitoring duplicate and expired QR scans.",
   ]);
-  console.log(`[db] Seeded admin account ${adminEmail} and 2 demo events.`);
+  console.log(`[db] Seeded admin account ${adminEmail} and demo events.`);
+}
+
+// Demo events across the twin cities. Added on a new database, and once on an existing site
+// that has almost nothing upcoming (so the upgraded marketplace never looks empty). Titles that
+// already exist are skipped, so this never duplicates.
+async function seedDemoEvents(db, ownerId) {
+  const at = (days, hour) => {
+    const d = new Date(Date.now() + days * 86400000);
+    d.setUTCHours(hour - 5, 0, 0, 0); // hour in Pakistan time (UTC+5)
+    return d.toISOString();
+  };
+  const demo = [
+    ["Cyberpunk Music Fest", "Music", "Islamabad", "Lake View Park", "Lake View Park Amphitheatre", "VIP", 1500, 30, at(14, 19), "Synthwave headliners, a light show and a VIP lounge by the lake."],
+    ["AI & Web Hackathon", "Tech", "Rawalpindi", "Saddar", "NUST Seminar Hall", "General", 800, 50, at(21, 10), "A 24-hour build sprint with mentors, prizes and free food."],
+    ["Founders Breakfast", "Business", "Islamabad", "F-7 Markaz", "Serena Business Centre", "Networking", 2500, 40, at(5, 9), "Meet founders and investors from the twin cities over breakfast."],
+    ["Pindi Food Street Night", "Food", "Rawalpindi", "Raja Bazaar", "Saidpuri Gate Food Street", "Entry", 0, 300, at(3, 20), "Free entry. Late-night tikka, halwa puri and live qawwali."],
+    ["Margalla Sunrise Trail Run", "Sports", "Islamabad", "Margalla Hills", "Trail 5 Car Park", "Runner", 1000, 120, at(9, 6), "10 km trail run with timing chips, water stations and medals."],
+    ["Calligraphy & Truck Art Workshop", "Arts", "Rawalpindi", "Bahria Town", "Bahria Arts Council", "Workshop", 1800, 25, at(12, 15), "Hands-on workshop with master artists. All materials included."],
+    ["Career Fair 2027", "Education", "Islamabad", "H-12", "NUST Convention Centre", "Visitor", 0, 500, at(18, 11), "60+ employers, CV clinics and on-the-spot interviews."],
+    ["Community Cricket Cup", "Sports", "Rawalpindi", "Satellite Town", "Satellite Town Ground", "Spectator", 300, 200, at(7, 16), "Tape-ball tournament final with food stalls and family seating."],
+  ];
+  for (const [title, category, city, area, venue, type, price, limit, startsAt, description] of demo) {
+    await db.query(
+      `INSERT INTO events (title, category, city, area, venue, ticket_type, price, seat_limit, starts_at, description, organiser_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11
+       WHERE NOT EXISTS (SELECT 1 FROM events WHERE title = $1)`,
+      [title, category, city, area, venue, type, price, limit, startsAt, description, ownerId]
+    );
+  }
+}
+
+async function topUpDemoEvents(db) {
+  const upcoming = (await db.query("SELECT COUNT(*)::int AS n FROM events WHERE status = 'active' AND starts_at > NOW()")).rows[0].n;
+  if (upcoming >= 3) return;
+  const done = (await db.query("SELECT 1 FROM fraud_logs WHERE message = 'Twin-city demo events added.'")).rows.length;
+  if (done) return;
+  const admin = (await db.query("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")).rows[0];
+  if (!admin) return;
+  await seedDemoEvents(db, admin.id);
+  await db.query("INSERT INTO fraud_logs (message) VALUES ('Twin-city demo events added.')");
+  console.log("[db] Added twin-city demo events.");
 }
 
 function ready() {
@@ -273,6 +297,7 @@ function ready() {
       backend = await createBackend();
       await backend.exec(SCHEMA);
       await seed(backend);
+      await topUpDemoEvents(backend);
       await resetAdmin(backend);
       console.log(`[db] Ready (${backend.kind}).`);
       return backend;

@@ -1,28 +1,98 @@
-// PulsePass frontend — talks to the Express API under /api.
+// PulsePass — events in Islamabad & Rawalpindi. Single-page app over the /api backend.
 const $ = (id) => document.getElementById(id);
 
+const CATEGORIES = ["Music", "Tech", "Business", "Food", "Sports", "Arts", "Education", "Community"];
+const AREAS = {
+  Islamabad: ["F-6", "F-7", "F-8", "F-10", "G-9", "G-11", "E-7", "Blue Area", "I-8", "DHA Phase 2", "Bahria Enclave", "Margalla Hills", "Lake View Park", "H-12"],
+  Rawalpindi: ["Saddar", "Raja Bazaar", "Satellite Town", "Bahria Town", "DHA Phase 1", "Chaklala", "Westridge", "Peshawar Road", "Murree Road", "Commercial Market"],
+};
+const CAT_ICONS = {
+  Music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+  Tech: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  Business: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>',
+  Food: '<path d="M4 3v8a3 3 0 0 0 6 0V3M7 3v18M17 21V3c-2 0-4 3-4 7s2 4 4 4"/>',
+  Sports: '<circle cx="12" cy="12" r="9"/><path d="M12 3a15 15 0 0 0 0 18M3 12h18"/>',
+  Arts: '<path d="M12 3a9 9 0 1 0 0 18c1.5 0 2-1 2-2s-1-2 0-3 2 0 3 0a4 4 0 0 0 4-4c0-5-4-9-9-9z"/><circle cx="7.5" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8" r="1"/>',
+  Education: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/>',
+  Community: '<circle cx="9" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M3 20a6 6 0 0 1 12 0M15 20a4.5 4.5 0 0 1 7-3.7"/>',
+};
+const ICON = {
+  heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/>',
+  pin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
+  cal: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+};
+const svg = (paths, cls = "ico") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
+
 const state = {
-  waitlist: [],
-  qrKey: null, // { ticketId, keyBytes, offset, slotSeconds } for offline codes
-  qrSlot: null,
   token: localStorage.getItem("pp_token"),
   user: null,
+  city: localStorage.getItem("pp_city") || "",
+  saved: new Set(JSON.parse(localStorage.getItem("pp_saved") || "[]")),
+  filters: { q: "", category: "", when: "", price: "", sort: "soon", savedOnly: false },
   events: [],
+  page: 1,
+  hasMore: false,
+  total: 0,
+  meta: null,
+  serverOffset: 0,
   tickets: [],
-  selectedEventId: null,
-  liveQrToken: "",
+  selectedTicket: null,
+  waitlist: [],
+  qrKey: null,
+  qrSlot: null,
   qrExpiresAt: 0,
   qrSlotSeconds: 30,
-  view: null,
+  liveQrToken: "",
+  route: { name: "", params: [] },
   scanner: null,
+  hostEvents: [],
+  editing: null,
+  formCity: "Islamabad",
+  afterLogin: null,
 };
+try {
+  state.user = JSON.parse(localStorage.getItem("pp_user") || "null");
+} catch {}
+if (!state.token) state.user = null;
 
-// ---------- Helpers ----------
+// ---------- helpers ----------
 const escapeHtml = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const pkr = (n) => `PKR ${Number(n || 0).toLocaleString()}`;
-const fmtDate = (iso) =>
-  iso ? new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Date TBA";
+const pkr = (n) => `PKR ${Number(n || 0).toLocaleString("en-PK")}`;
+const priceLabel = (p) => (Number(p) === 0 ? "Free" : pkr(p));
+const TZ = "Asia/Karachi";
+const fmt = (iso, opts) => (iso ? new Date(iso).toLocaleString("en-GB", { timeZone: TZ, ...opts }) : "");
+const fmtDate = (iso) => (iso ? fmt(iso, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }) : "Date to be announced");
+const fmtLongDate = (iso) => fmt(iso, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const fmtTime = (iso) => fmt(iso, { hour: "numeric", minute: "2-digit", hour12: true });
+const dayNum = (iso) => fmt(iso, { day: "numeric" });
+const monShort = (iso) => fmt(iso, { month: "short" });
+const now = () => Date.now() + state.serverOffset;
+const stars = (r) => "★★★★★".slice(0, Math.round(r)) + "☆☆☆☆☆".slice(0, 5 - Math.round(r));
+const initials = (name) =>
+  String(name || "?")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join("");
+const catOf = (c) => (CATEGORIES.includes(c) ? c : "Community");
+
+function relTime(iso) {
+  if (!iso) return "";
+  const ms = new Date(iso).getTime() - now();
+  if (ms < 0) return ms > -6 * 3600e3 ? "Happening now" : "Ended";
+  const h = ms / 3600e3;
+  if (h < 1) return `Starts in ${Math.max(1, Math.round(ms / 60000))} min`;
+  if (h < 24) return `Starts in ${Math.round(h)} h`;
+  const d = Math.round(h / 24);
+  return d === 1 ? "Tomorrow" : `In ${d} days`;
+}
 
 function toast(message, type = "info") {
   const el = document.createElement("div");
@@ -31,11 +101,11 @@ function toast(message, type = "info") {
   const host = $("toastHost");
   while (host.children.length >= 3) host.firstChild.remove();
   host.appendChild(el);
-  setTimeout(() => el.classList.add("leaving"), 3200);
-  setTimeout(() => el.remove(), 3600);
+  setTimeout(() => el.classList.add("leaving"), 3400);
+  setTimeout(() => el.remove(), 3800);
 }
 
-async function api(path, { method = "GET", body } = {}) {
+async function api(path, { method = "GET", body, raw = false } = {}) {
   const res = await fetch(`/api${path}`, {
     method,
     headers: {
@@ -44,18 +114,19 @@ async function api(path, { method = "GET", body } = {}) {
     },
     body: body ? JSON.stringify(body) : undefined,
   });
+  if (raw && res.ok) return res;
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && state.token) {
-    logout();
+    logout(true);
+    throw new Error("Your session ended — please sign in again.");
   }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (data.serverTime) state.serverOffset = data.serverTime - Date.now();
   return data;
 }
 
-// Disables a button while an async action runs.
 async function busy(button, fn) {
-  if (button.disabled) return;
-  const label = button.textContent;
+  if (!button || button.disabled) return;
   button.disabled = true;
   button.classList.add("loading");
   try {
@@ -65,23 +136,45 @@ async function busy(button, fn) {
   } finally {
     button.disabled = false;
     button.classList.remove("loading");
-    button.textContent = label;
   }
 }
 
-// ---------- Password fields: show/hide + Caps Lock warning ----------
-// Phones auto-capitalise and autocorrect, and Caps Lock is easy to miss: both make a correct
-// password look "wrong". Every password box gets an eye button and a Caps Lock hint.
+function download(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+const isHost = () => !!state.user && (state.user.role === "organiser" || state.user.role === "admin");
+const isAdmin = () => state.user?.role === "admin";
+const saveSaved = () => localStorage.setItem("pp_saved", JSON.stringify([...state.saved]));
+
+// ---------- theme ----------
+function renderThemeBtn() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  $("themeBtn").innerHTML = svg(dark ? ICON.sun : ICON.moon);
+}
+$("themeBtn").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("pp_theme", next);
+  renderThemeBtn();
+});
+renderThemeBtn();
+
+// ---------- password boxes: show/hide + Caps Lock hint ----------
 document.querySelectorAll('input[type="password"]').forEach((input) => {
   input.setAttribute("autocapitalize", "none");
   input.setAttribute("autocorrect", "off");
   input.spellcheck = false;
-
   const wrap = document.createElement("div");
   wrap.className = "pw-wrap";
   input.parentNode.insertBefore(wrap, input);
   wrap.appendChild(input);
-
   const eye = document.createElement("button");
   eye.type = "button";
   eye.className = "pw-toggle";
@@ -95,381 +188,663 @@ document.querySelectorAll('input[type="password"]').forEach((input) => {
     input.focus();
   });
   wrap.appendChild(eye);
-
   const caps = document.createElement("p");
   caps.className = "caps-warning hidden";
-  caps.textContent = "⚠ Caps Lock is on — passwords are case-sensitive.";
+  caps.textContent = "Caps Lock is on — passwords are case-sensitive.";
   wrap.after(caps);
-  const check = (e) => {
-    if (e.getModifierState) caps.classList.toggle("hidden", !e.getModifierState("CapsLock"));
-  };
+  const check = (e) => e.getModifierState && caps.classList.toggle("hidden", !e.getModifierState("CapsLock"));
   input.addEventListener("keydown", check);
   input.addEventListener("keyup", check);
   input.addEventListener("blur", () => caps.classList.add("hidden"));
 });
 
-// ---------- Auth ----------
+// ---------- auth ----------
 let authMode = "login";
+function setAuthMode(mode) {
+  authMode = mode;
+  document.querySelectorAll("#authDialog [data-tab]").forEach((t) => {
+    t.classList.toggle("active", t.dataset.tab === mode);
+    t.setAttribute("aria-selected", t.dataset.tab === mode);
+  });
+  $("nameField").classList.toggle("hidden", mode !== "register");
+  $("roleField").classList.toggle("hidden", mode !== "register");
+  $("authHeading").textContent = mode === "register" ? "Create your account" : "Welcome back";
+  $("authSubmit").textContent = mode === "register" ? "Create account" : "Sign in";
+  $("authPassword").autocomplete = mode === "register" ? "new-password" : "current-password";
+}
+document.querySelectorAll("#authDialog [data-tab]").forEach((t) => t.addEventListener("click", () => setAuthMode(t.dataset.tab)));
 
-document.querySelectorAll(".tab").forEach((tab) =>
-  tab.addEventListener("click", () => {
-    authMode = tab.dataset.tab;
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-    $("nameField").classList.toggle("hidden", authMode !== "register");
-    $("roleField").classList.toggle("hidden", authMode !== "register");
-    $("authSubmit").textContent = authMode === "register" ? "Create account" : "Log in";
-    $("authPassword").autocomplete = authMode === "register" ? "new-password" : "current-password";
-  })
-);
+function openAuth({ reason = "", mode = "login", then = null } = {}) {
+  state.afterLogin = then;
+  setAuthMode(mode);
+  $("authReason").textContent = reason;
+  $("authReason").classList.toggle("hidden", !reason);
+  if (!$("authDialog").open) $("authDialog").showModal();
+  setTimeout(() => (mode === "register" ? $("authName") : $("authEmail")).focus(), 30);
+}
+$("signInBtn").addEventListener("click", () => openAuth());
 
 $("authForm").addEventListener("submit", (e) => {
   e.preventDefault();
   busy($("authSubmit"), async () => {
-    const body = { email: $("authEmail").value.trim().toLowerCase(), password: $("authPassword").value };
-    if (authMode === "register") Object.assign(body, { name: $("authName").value, role: $("authRole").value });
+    const email = $("authEmail").value.trim().toLowerCase();
+    const password = $("authPassword").value;
+    if (!email || !password) throw new Error("Enter your email and password.");
+    const body = { email, password };
+    if (authMode === "register") {
+      body.name = $("authName").value.trim();
+      body.role = document.querySelector('input[name="authRole"]:checked')?.value || "attendee";
+      if (!body.name) throw new Error("Please enter your name.");
+    }
     const data = await api(`/auth/${authMode}`, { method: "POST", body });
     setSession(data);
     $("authPassword").value = "";
     $("authPassword").type = "password";
+    $("authDialog").close();
+    const first = data.user.name.split(" ")[0];
     toast(
       authMode === "register"
         ? data.user.organiserRequested
-          ? "Account created! Your organiser request was sent to the admin."
-          : "Account created — welcome!"
-        : `Welcome back, ${data.user.name}!`,
+          ? "Account created. Your announcer request was sent to the admin."
+          : `Welcome to PulsePass, ${first}!`
+        : `Welcome back, ${first}.`,
       "success"
     );
-    await startApp();
+    const then = state.afterLogin;
+    state.afterLogin = null;
+    loadWaitlist();
+    if (then) await then();
+    else render(true);
   });
+});
+$("authDialog").addEventListener("close", () => {
+  // Closed without signing in while on a members-only page: go back to Explore.
+  if (!state.user && NEEDS_LOGIN[state.route.name]) location.hash = "#/";
+  state.afterLogin = state.user ? state.afterLogin : null;
 });
 
 function setSession({ token, user }) {
-  state.token = token;
+  if (token) {
+    state.token = token;
+    localStorage.setItem("pp_token", token);
+  }
   state.user = user;
-  localStorage.setItem("pp_token", token);
   localStorage.setItem("pp_user", JSON.stringify(user));
+  renderHeader();
 }
 
-function logout() {
+function logout(expired = false) {
   state.token = null;
   state.user = null;
+  state.tickets = [];
+  state.waitlist = [];
+  state.qrKey = null;
   localStorage.removeItem("pp_token");
   localStorage.removeItem("pp_user");
   stopCamera();
-  $("appView").classList.add("hidden");
-  $("logoutBtn").classList.add("hidden");
-  $("navUser").textContent = "";
-  document.querySelector('.tab[data-tab="login"]').click();
-  $("authView").classList.remove("hidden");
+  renderHeader();
+  renderOfferBanner();
+  if (!expired) {
+    toast("You're signed out.");
+    location.hash = "#/";
+  }
 }
-$("logoutBtn").addEventListener("click", () => {
-  logout();
-  toast("Logged out.");
-});
-
-$("profileForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  busy(e.submitter || $("profileForm").querySelector("button"), async () => {
-    const data = await api("/auth/me", { method: "PATCH", body: { name: $("userNameInput").value } });
-    setSession(data);
-    renderHeader();
-    await loadTickets();
-    toast("Name updated.", "success");
-  });
-});
-
-// ---------- Views ----------
-const VIEWS = {
-  attendee: { label: "🎟 Events & Tickets", el: "attendeeView", hint: "Browse events, book with sandbox checkout, show your live 30s QR or request refunds." },
-  organiser: { label: "📊 Organiser", el: "organiserView", hint: "Publish events, track sales and scan tickets at the gate." },
-  admin: { label: "🛡 Admin", el: "adminView", hint: "Platform totals and the fraud log of every rejected scan." },
-};
-const VIEWS_FOR_ROLE = { attendee: ["attendee"], organiser: ["organiser", "attendee"], admin: ["admin", "organiser", "attendee"] };
+$("logoutBtn").addEventListener("click", () => logout());
 
 function renderHeader() {
   const u = state.user;
-  $("navUser").textContent = `${u.name} · ${u.role}`;
-  $("welcomeTitle").textContent = `Welcome, ${u.name}`;
-  $("userNameInput").value = u.name;
-  const pending = u.role === "attendee" && u.organiserRequested;
-  $("organiserNotice").classList.toggle("hidden", !pending);
-  $("organiserNotice").textContent = pending
-    ? "⏳ Your organiser request is waiting for admin approval. Log in again after it's approved."
-    : "";
-  $("organiserRequestBox").classList.toggle("hidden", u.role !== "attendee" || u.organiserRequested);
+  $("signInBtn").classList.toggle("hidden", !!u);
+  $("accountBtn").classList.toggle("hidden", !u);
+  $("accountBtn").textContent = u ? initials(u.name) : "";
+  $("accountBtn").title = u ? `${u.name} — account` : "";
+  $("adminLink").classList.toggle("hidden", !isAdmin());
+  $("citySelect").value = state.city;
+  document.querySelectorAll("#citySegment [data-city]").forEach((b) => {
+    const on = b.dataset.city === state.city;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-checked", on);
+  });
 }
 
-$("passwordForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const btn = $("passwordForm").querySelector("button");
-  busy(btn, async () => {
-    if ($("newPassword").value !== $("newPassword2").value) throw new Error("The new passwords don't match.");
-    await api("/auth/password", {
-      method: "POST",
-      body: { currentPassword: $("currentPassword").value, newPassword: $("newPassword").value },
-    });
-    $("passwordForm").reset();
-    toast("Password updated.", "success");
-  });
-});
-
-$("requestOrganiserBtn").addEventListener("click", () =>
-  busy($("requestOrganiserBtn"), async () => {
-    const data = await api("/auth/request-organiser", { method: "POST" });
-    state.user = data.user;
-    renderHeader();
-    toast("Request sent to the admin.", "success");
+document.querySelectorAll("dialog [data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
+document.querySelectorAll("dialog").forEach((d) =>
+  d.addEventListener("click", (e) => {
+    if (e.target === d) d.close();
   })
 );
 
-function showView(name) {
-  state.view = name;
-  Object.entries(VIEWS).forEach(([key, v]) => $(v.el).classList.toggle("hidden", key !== name));
-  document.querySelectorAll("#viewTabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
-  $("roleHint").textContent = VIEWS[name].hint;
-  if (name !== "organiser") stopCamera();
-  refreshView();
+// ---------- router ----------
+const VIEWS = ["explore", "event", "tickets", "host", "admin", "account"];
+const NEEDS_LOGIN = { tickets: "Sign in to see your tickets.", host: "Sign in to announce an event.", admin: "Admins only — please sign in.", account: "Sign in to manage your account." };
+
+function parseRoute() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const name = parts[0] || "explore";
+  return { name: VIEWS.includes(name) ? name : "explore", params: parts.slice(1) };
 }
 
-function refreshView() {
-  if (state.view === "attendee") return Promise.all([loadEvents(), loadTickets()]);
-  if (state.view === "organiser") return loadOrganiserStats();
-  if (state.view === "admin") return Promise.all([loadAdmin(), loadUsers()]);
-}
-
-async function startApp() {
-  // Always re-read the account: the admin may have changed this user's role since the last visit.
-  try {
-    const data = await api("/auth/me");
-    state.user = data.user;
-    localStorage.setItem("pp_user", JSON.stringify(data.user));
-  } catch (err) {
-    // No internet: open with the account saved on this device so saved tickets still work.
-    const cached = JSON.parse(localStorage.getItem("pp_user") || "null");
-    if (!cached || (navigator.onLine && !/fetch|network/i.test(err.message))) throw err;
-    state.user = cached;
+function render(force = false) {
+  const r = parseRoute();
+  const prev = state.route;
+  const same = prev.name === r.name && prev.params.join("/") === r.params.join("/");
+  state.route = r;
+  if (r.name !== "host" || r.params[0] !== "scan") stopCamera();
+  if (NEEDS_LOGIN[r.name] && !state.user) {
+    VIEWS.forEach((v) => $(`view-${v}`).classList.toggle("hidden", v !== "explore"));
+    if (!state.events.length) loadEvents();
+    if (!state.meta) loadMeta();
+    openAuth({ reason: NEEDS_LOGIN[r.name], then: async () => render(true) });
+    return;
   }
-  $("authView").classList.add("hidden");
-  $("appView").classList.remove("hidden");
-  $("logoutBtn").classList.remove("hidden");
-  renderHeader();
+  if (r.name === "admin" && !isAdmin()) {
+    location.hash = "#/";
+    return;
+  }
+  VIEWS.forEach((v) => $(`view-${v}`).classList.toggle("hidden", v !== r.name));
+  const navKey = r.name === "event" ? "explore" : r.name;
+  document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === navKey));
+  if (!same) window.scrollTo({ top: 0 });
 
-  const views = VIEWS_FOR_ROLE[state.user.role] || ["attendee"];
-  $("viewTabs").innerHTML = views.map((v) => `<button type="button" data-view="${v}">${VIEWS[v].label}</button>`).join("");
-  $("viewTabs").classList.toggle("hidden", views.length < 2);
-  $("viewTabs").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
-  showView(views[0]);
+  if (r.name === "explore") {
+    document.title = "PulsePass — Events in Islamabad & Rawalpindi";
+    if (!state.events.length || state.staleEvents || force) loadEvents();
+    if (!state.meta) loadMeta();
+  }
+  if (r.name === "event") showEvent(Number(r.params[0]));
+  if (r.name === "tickets") {
+    document.title = "My tickets · PulsePass";
+    loadTickets(r.params[0]);
+    loadWaitlist();
+  }
+  if (r.name === "host") renderHost(r.params);
+  if (r.name === "admin") {
+    document.title = "Admin · PulsePass";
+    loadAdmin();
+    loadUsers();
+  }
+  if (r.name === "account") renderAccount();
+}
+window.addEventListener("hashchange", () => render());
+
+// ---------- explore ----------
+function coverHtml(ev, cls = "") {
+  const cat = catOf(ev.category);
+  const badge = ev.startsAt ? `<div class="date-badge"><span>${escapeHtml(monShort(ev.startsAt))}</span><b>${escapeHtml(dayNum(ev.startsAt))}</b></div>` : "";
+  return `<div class="cover ${cls} cat-${cat}">${badge}${svg(CAT_ICONS[cat], "ico cover-ico")}</div>`;
 }
 
-// ---------- Events ----------
-let searchTimer;
-$("eventSearch").addEventListener("input", () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(loadEvents, 250);
-});
+function seatInfo(ev) {
+  const left = ev.seatsLeft ?? Math.max(0, ev.limit - ev.sold);
+  const pct = Math.min(100, Math.round(((ev.limit - left) / ev.limit) * 100));
+  const cls = left === 0 ? "full" : left <= Math.max(5, ev.limit * 0.15) ? "low" : "";
+  let text = `${left} of ${ev.limit} seats left`;
+  if (left === 0) text = ev.waiting ? `Sold out · ${ev.waiting} waiting` : "Sold out · waitlist open";
+  else if (cls === "low") text = `Only ${left} left`;
+  return { left, pct, cls, text };
+}
 
-async function loadEvents() {
+function eventCard(ev) {
+  const cat = catOf(ev.category);
+  const s = seatInfo(ev);
+  const saved = state.saved.has(ev.id);
+  return `<a class="event-card cat-${cat}" href="#/event/${ev.id}">
+    ${coverHtml(ev)}
+    <button class="save-btn ${saved ? "on" : ""}" type="button" data-save="${ev.id}" aria-pressed="${saved}" aria-label="${saved ? "Remove from saved" : "Save event"}">${svg(ICON.heart)}</button>
+    <div class="card-body">
+      <div class="card-meta">${escapeHtml(cat)} · ${escapeHtml(ev.city || "")}</div>
+      <h3 class="card-title">${escapeHtml(ev.title)}</h3>
+      <div class="card-where">${svg(ICON.cal)}${escapeHtml(fmtDate(ev.startsAt))}</div>
+      <div class="card-where">${svg(ICON.pin)}${escapeHtml([ev.area, ev.venue].filter(Boolean).join(" · "))}</div>
+      <div class="card-foot">
+        <span class="price ${Number(ev.price) === 0 ? "free" : ""}">${escapeHtml(priceLabel(ev.price))}</span>
+        <span class="small ${s.cls ? "urgency" : "muted"}">${ev.rating ? `<span class="stars">★</span> ${ev.rating} · ` : ""}${escapeHtml(s.text)}</span>
+      </div>
+      <div class="seat-bar ${s.cls}"><span style="width:${s.pct}%"></span></div>
+    </div>
+  </a>`;
+}
+
+function buildQuery(page) {
+  const f = state.filters;
+  const p = new URLSearchParams({ page, limit: 12, sort: f.sort });
+  if (f.q) p.set("q", f.q);
+  if (state.city) p.set("city", state.city);
+  if (f.category) p.set("category", f.category);
+  if (f.when) p.set("when", f.when);
+  if (f.price) p.set("price", f.price);
+  if (f.savedOnly) p.set("ids", [...state.saved].join(",") || "0");
+  return p.toString();
+}
+
+let loadSeq = 0;
+async function loadEvents({ append = false } = {}) {
+  const seq = ++loadSeq;
+  const page = append ? state.page + 1 : 1;
+  if (!append && !state.events.length) $("eventGrid").innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton"></div>').join("");
   try {
-    const q = encodeURIComponent($("eventSearch").value.trim());
-    const [data, wl] = await Promise.all([api(`/events?q=${q}`), api("/waitlist/mine").catch(() => null)]);
-    state.events = data.events;
-    state.serverOffset = data.serverTime ? data.serverTime - Date.now() : 0;
-    try {
-      localStorage.setItem("pp_events", JSON.stringify(data.events));
-    } catch {}
-    if (wl) state.waitlist = wl.waitlist;
-    renderEvents();
-    renderOfferBanner();
-    updateCheckout();
+    const data = await api(`/events?${buildQuery(page)}`);
+    if (seq !== loadSeq) return;
+    state.events = append ? state.events.concat(data.events) : data.events;
+    state.page = data.page;
+    state.hasMore = data.hasMore;
+    state.total = data.total;
+    state.staleEvents = false;
+    state.offlineEvents = false;
+    const f = state.filters;
+    if (page === 1 && !f.q && !f.savedOnly && !f.category && !f.when && !f.price) {
+      try {
+        localStorage.setItem("pp_events", JSON.stringify(data.events));
+      } catch {}
+    }
   } catch (err) {
-    const offline = !navigator.onLine || /fetch|network/i.test(err.message);
-    const cached = JSON.parse(localStorage.getItem("pp_events") || "null");
-    if (offline && cached && cached.length) {
+    if (seq !== loadSeq) return;
+    if (!navigator.onLine || /fetch|network/i.test(err.message)) {
+      const cached = JSON.parse(localStorage.getItem("pp_events") || "[]");
       state.events = cached;
-      renderEvents();
-      $("eventsContainer").insertAdjacentHTML(
-        "afterbegin",
-        `<p class="notice wide">📴 You're offline — showing events saved earlier. Booking works again when you're back online. Your tickets below still work.</p>`
-      );
+      state.hasMore = false;
+      state.total = cached.length;
+      state.offlineEvents = true;
     } else {
-      $("eventsContainer").innerHTML = offline
-        ? `<p class="muted">📴 You're offline. Events will load when you're back online — your saved tickets below still work.</p>`
-        : `<p class="muted">Could not load events: ${escapeHtml(err.message)}</p>`;
+      $("eventGrid").innerHTML = `<div class="card empty-state" style="grid-column:1/-1"><h3>Couldn't load events</h3><p>${escapeHtml(err.message)}</p></div>`;
+      return;
     }
   }
-}
-
-function countdown(iso) {
-  if (!iso) return "";
-  const ms = new Date(iso).getTime() - Date.now();
-  if (ms < -6 * 3600e3) return `<span class="when ended">Ended</span>`;
-  if (ms < 0) return `<span class="when live">● Happening now</span>`;
-  const h = Math.floor(ms / 3600e3);
-  const d = Math.floor(h / 24);
-  const label = d >= 2 ? `Starts in ${d} days` : h >= 1 ? `Starts in ${h}h ${Math.floor((ms % 3600e3) / 60e3)}m` : `Starts in ${Math.max(1, Math.round(ms / 60e3))} min`;
-  return `<span class="when${d < 1 ? " soon" : ""}">⏳ ${label}</span>`;
-}
-
-const stars = (n) => "★★★★★".slice(0, Math.round(n)) + "☆☆☆☆☆".slice(0, 5 - Math.round(n));
-const myWait = (eventId) => state.waitlist.find((w) => w.eventId === eventId);
-
-function bookingButton(ev) {
-  const started = ev.startsAt && new Date(ev.startsAt) <= new Date();
-  if (started) return `<button class="btn-ghost" type="button" disabled>Booking closed</button>`;
-  const w = myWait(ev.id);
-  if (w && w.status === "offered")
-    return `<button class="btn-neon pulse" type="button" data-book="${ev.id}">🎉 Claim your held seat</button>`;
-  if (ev.seatsLeft > 0) return `<button class="btn-cyan" type="button" data-book="${ev.id}">Book Ticket</button>`;
-  if (w) return `<div class="wait-row"><span class="pill">On waitlist · #${w.position}</span>
-      <button class="btn-ghost" type="button" data-leave="${ev.id}">Leave</button></div>`;
-  return `<button class="btn-purple" type="button" data-join="${ev.id}">Join waitlist${ev.waiting ? ` (${ev.waiting} waiting)` : ""}</button>`;
+  renderEvents();
 }
 
 function renderEvents() {
+  const f = state.filters;
+  const where = state.city || "Islamabad & Rawalpindi";
+  $("resultCount").textContent = state.offlineEvents
+    ? "You're offline — showing events saved on this device."
+    : `${state.total} event${state.total === 1 ? "" : "s"} in ${where}`;
   if (!state.events.length) {
-    $("eventsContainer").innerHTML = `<p class="muted">No events match your search.</p>`;
-    return;
+    const hasFilters = f.q || f.category || f.when || f.price || f.savedOnly;
+    $("eventGrid").innerHTML = `<div class="card empty-state" style="grid-column:1/-1">
+      <h3>${f.savedOnly ? "No saved events yet" : "No events match"}</h3>
+      <p>${f.savedOnly ? "Tap the heart on any event to keep it here." : hasFilters ? "Try a different date, price or category." : `Nothing is announced in ${escapeHtml(where)} yet.`}</p>
+      ${hasFilters ? '<button class="btn btn-ghost" type="button" data-clear-filters>Clear filters</button> ' : ""}
+      <a class="btn btn-primary" href="#/host/new">Announce an event</a>
+    </div>`;
+  } else {
+    $("eventGrid").innerHTML = state.events.map(eventCard).join("");
   }
-  $("eventsContainer").innerHTML = state.events
-    .map((ev) => {
-      const left = ev.seatsLeft ?? ev.limit - ev.sold;
-      const pct = Math.round((ev.sold / ev.limit) * 100);
-      const selected = ev.id === state.selectedEventId ? " selected" : "";
-      const tag =
-        left <= 0 ? (ev.held ? `Sold out · ${ev.held} seat held for waitlist` : "Sold out") : left <= Math.max(3, ev.limit * 0.1) ? `Only ${left} left!` : "";
-      const rating = ev.reviewCount
-        ? `<button class="link-btn" type="button" data-reviews="${ev.id}" title="Verified attendee reviews">
-             <span class="stars">${stars(ev.rating)}</span> ${ev.rating} (${ev.reviewCount})</button>`
-        : "";
-      return `
-        <div class="event-card${selected}">
-          <div class="flex-between tight">
-            <h3>${escapeHtml(ev.title)}</h3>
-            <span class="chip">${escapeHtml(ev.type)}</span>
-          </div>
-          <p class="muted">📍 ${escapeHtml(ev.venue)} · 🗓 ${escapeHtml(fmtDate(ev.startsAt))}</p>
-          <p class="meta-row">${countdown(ev.startsAt)} ${rating}</p>
-          ${ev.description ? `<p class="small">${escapeHtml(ev.description)}</p>` : ""}
-          <p><strong>${pkr(ev.price)}</strong> · Seats left: <strong>${Math.max(0, left)}/${ev.limit}</strong>
-            ${tag ? `<span class="hot">${tag}</span>` : ""}</p>
-          <div class="seat-bar" title="${pct}% sold"><span style="width:${pct}%"></span></div>
-          ${bookingButton(ev)}
-        </div>`;
-    })
-    .join("");
+  $("loadMoreBtn").classList.toggle("hidden", !state.hasMore);
 }
 
-$("eventsContainer").addEventListener("click", (e) => {
-  const join = e.target.closest("[data-join]");
-  if (join)
-    return busy(join, async () => {
-      await api(`/events/${join.dataset.join}/waitlist`, { method: "POST" });
-      toast("You're on the waitlist. If a seat frees up, we'll hold it for you for 30 minutes.", "success");
-      await loadEvents();
-    });
-  const leave = e.target.closest("[data-leave]");
-  if (leave)
-    return busy(leave, async () => {
-      await api(`/events/${leave.dataset.leave}/waitlist`, { method: "DELETE" });
-      toast("You left the waitlist.");
-      await loadEvents();
-    });
-  const rev = e.target.closest("[data-reviews]");
-  if (rev) return showReviews(Number(rev.dataset.reviews));
+async function loadMeta() {
+  try {
+    state.meta = await api("/meta");
+  } catch {
+    state.meta = { counts: [] };
+  }
+  renderChips();
+}
 
-  const btn = e.target.closest("[data-book]");
-  if (!btn) return;
-  state.selectedEventId = Number(btn.dataset.book);
-  renderEvents();
-  updateCheckout();
-  $("checkoutCard").scrollIntoView({ behavior: "smooth", block: "start" });
-  $("ticketQty").focus({ preventScroll: true });
+function renderChips() {
+  const counts = state.meta?.counts || [];
+  const n = (cat) => counts.filter((c) => (!cat || c.category === cat) && (!state.city || c.city === state.city)).reduce((s, c) => s + c.n, 0);
+  const chip = (cat, label) => {
+    const active = state.filters.category === cat;
+    return `<button type="button" class="cat-chip ${cat ? `cat-${cat}` : ""} ${active ? "active" : ""}" data-category="${cat}" aria-pressed="${active}">${cat ? '<span class="dot"></span>' : ""}${label}<span class="n">${n(cat)}</span></button>`;
+  };
+  $("categoryChips").innerHTML = chip("", "All") + CATEGORIES.map((c) => chip(c, c)).join("");
+}
+
+$("categoryChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-category]");
+  if (!b) return;
+  state.filters.category = b.dataset.category;
+  renderChips();
+  loadEvents();
 });
 
-// A seat held for me (smart waitlist) -> banner with a live countdown.
+let searchTimer;
+$("searchInput").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.filters.q = $("searchInput").value.trim();
+    loadEvents();
+  }, 300);
+});
+$("searchForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  clearTimeout(searchTimer);
+  state.filters.q = $("searchInput").value.trim();
+  loadEvents();
+});
+
+function setCity(city) {
+  state.city = city;
+  localStorage.setItem("pp_city", city);
+  renderHeader();
+  renderChips();
+  if (state.route.name !== "explore") {
+    state.staleEvents = true;
+    location.hash = "#/";
+  } else loadEvents();
+}
+$("citySelect").addEventListener("change", () => setCity($("citySelect").value));
+$("citySegment").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-city]");
+  if (b) setCity(b.dataset.city);
+});
+
+[["whenFilter", "when"], ["priceFilter", "price"], ["sortFilter", "sort"]].forEach(([id, key]) =>
+  $(id).addEventListener("change", () => {
+    state.filters[key] = $(id).value;
+    loadEvents();
+  })
+);
+$("savedToggle").addEventListener("click", () => {
+  state.filters.savedOnly = !state.filters.savedOnly;
+  $("savedToggle").setAttribute("aria-pressed", state.filters.savedOnly);
+  loadEvents();
+});
+$("loadMoreBtn").addEventListener("click", () => busy($("loadMoreBtn"), () => loadEvents({ append: true })));
+
+document.addEventListener("click", (e) => {
+  const save = e.target.closest("[data-save]");
+  if (save) {
+    e.preventDefault();
+    e.stopPropagation();
+    const id = Number(save.dataset.save);
+    const on = !state.saved.has(id);
+    on ? state.saved.add(id) : state.saved.delete(id);
+    saveSaved();
+    document.querySelectorAll(`[data-save="${id}"]`).forEach((b) => {
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", on);
+      b.setAttribute("aria-label", on ? "Remove from saved" : "Save event");
+      const label = b.querySelector("[data-label]");
+      if (label) label.textContent = on ? " Saved" : " Save";
+    });
+    toast(on ? "Saved. Find it under “Saved” on Explore." : "Removed from saved.");
+    return;
+  }
+  if (e.target.closest("[data-clear-filters]")) {
+    Object.assign(state.filters, { q: "", category: "", when: "", price: "", savedOnly: false });
+    $("searchInput").value = "";
+    $("whenFilter").value = "";
+    $("priceFilter").value = "";
+    $("savedToggle").setAttribute("aria-pressed", "false");
+    renderChips();
+    loadEvents();
+  }
+});
+
+// ---------- event page ----------
+const detail = { ev: null, qty: 1 };
+
+async function showEvent(id) {
+  const box = $("eventDetail");
+  const cached = state.events.find((e) => e.id === id);
+  if (cached) {
+    detail.ev = cached;
+    renderEventDetail();
+  } else box.innerHTML = '<div class="skeleton" style="height:220px"></div>';
+  try {
+    const { event } = await api(`/events/${id}`);
+    if (state.route.name !== "event" || Number(state.route.params[0]) !== id) return;
+    detail.ev = event;
+    renderEventDetail();
+  } catch (err) {
+    if (!cached) box.innerHTML = `<a class="back-link" href="#/">${svg(ICON.back)} All events</a><div class="card empty-state"><h2>Event not found</h2><p>${escapeHtml(err.message)}</p><a class="btn btn-primary" href="#/">Browse events</a></div>`;
+  }
+}
+
+function bookingCard(ev) {
+  const s = seatInfo(ev);
+  const myWait = state.waitlist.find((w) => w.eventId === ev.id);
+  const started = ev.startsAt && new Date(ev.startsAt).getTime() <= now();
+  const free = Number(ev.price) === 0;
+  const head = `<div><div class="book-price">${escapeHtml(priceLabel(ev.price))} ${free ? "" : "<small>per ticket</small>"}</div>
+    <div class="small muted">${escapeHtml(ev.type || "General")} admission</div></div>`;
+
+  if (ev.status === "cancelled") return `<div class="book-card">${head}<div class="notice notice-danger">This event was cancelled by the announcer. All tickets were refunded.</div></div>`;
+  if (started) return `<div class="book-card">${head}<div class="notice notice-warn">Ticket sales have closed — this event has started.</div></div>`;
+
+  const offered = myWait?.status === "offered";
+  if (s.left === 0 && !offered) {
+    return `<div class="book-card">${head}
+      <div class="notice notice-warn"><strong>Sold out.</strong> Join the waitlist — if a seat frees up, we hold it for you for 30 minutes.</div>
+      ${
+        myWait
+          ? `<div class="notice notice-ok">You're <strong>#${myWait.position}</strong> on the waitlist.</div>
+             <button class="btn btn-ghost btn-block" type="button" data-leave-wait="${ev.id}">Leave waitlist</button>`
+          : `<button class="btn btn-primary btn-block" type="button" data-join-wait="${ev.id}">Join waitlist</button>`
+      }
+      ${ev.waiting ? `<p class="small muted center" style="margin:0">${ev.waiting} ${ev.waiting === 1 ? "person is" : "people are"} waiting</p>` : ""}
+    </div>`;
+  }
+
+  const max = offered ? Math.max(1, Math.min(5, s.left + 1)) : Math.min(5, s.left);
+  detail.qty = Math.max(1, Math.min(detail.qty, max));
+  return `<div class="book-card">${head}
+    ${offered ? `<div class="notice notice-warn"><strong>A seat is held for you.</strong> Book it before the hold runs out.</div>` : ""}
+    <div class="seat-bar ${s.cls}"><span style="width:${s.pct}%"></span></div>
+    <div class="small ${s.cls ? "urgency" : "muted"}" style="margin-top:-6px">${escapeHtml(s.text)}</div>
+    <div class="field"><span class="label">Tickets</span>
+      <div class="qty"><button type="button" data-qty="-1" aria-label="One less" ${detail.qty <= 1 ? "disabled" : ""}>−</button>
+      <output id="qtyOut" aria-live="polite">${detail.qty}</output>
+      <button type="button" data-qty="1" aria-label="One more" ${detail.qty >= max ? "disabled" : ""}>+</button></div>
+    </div>
+    ${
+      free
+        ? ""
+        : `<div class="field"><label for="cardNumber">Card number <span class="muted">(sandbox)</span></label>
+      <input id="cardNumber" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(detail.card || "4242 4242 4242 4242")}" />
+      <small class="hint">Test card — no real money. 4000 0000 0000 0002 is declined.</small></div>`
+    }
+    <div class="total-row"><span>Total</span><span>${escapeHtml(priceLabel(ev.price * detail.qty))}</span></div>
+    <button id="payBtn" class="btn btn-primary btn-block" type="button">${free ? "Get free tickets" : "Book now"}</button>
+    <p class="small muted center" style="margin:0">Instant e-ticket with a live QR that works offline.</p>
+  </div>`;
+}
+
+function renderEventDetail() {
+  const ev = detail.ev;
+  if (!ev) return;
+  const cat = catOf(ev.category);
+  document.title = `${ev.title} · PulsePass`;
+  const saved = state.saved.has(ev.id);
+  const when = ev.startsAt ? fmtLongDate(ev.startsAt) : "Date to be announced";
+  const time = ev.startsAt ? `${fmtTime(ev.startsAt)}${ev.endsAt ? ` – ${fmtTime(ev.endsAt)}` : ""} (PKT) · ${relTime(ev.startsAt)}` : "";
+  const place = [ev.venue, ev.area, ev.city].filter(Boolean).join(", ");
+  const canEdit = state.user && (isAdmin() || state.user.id === ev.organiserId) && ev.status === "active";
+  $("eventDetail").innerHTML = `
+    <a class="back-link" href="#/">${svg(ICON.back)} All events</a>
+    ${coverHtml(ev, "event-hero")}
+    <div class="event-layout cat-${cat}">
+      <div>
+        <div class="card-meta">${escapeHtml(cat)} · ${escapeHtml(ev.city || "")}</div>
+        <h1 class="event-title">${escapeHtml(ev.title)}</h1>
+        ${ev.rating ? `<button class="btn btn-ghost btn-sm" type="button" data-reviews><span class="stars">${stars(ev.rating)}</span> ${ev.rating} · ${ev.reviewCount} verified review${ev.reviewCount === 1 ? "" : "s"}</button>` : ""}
+        <div class="facts">
+          <div class="fact"><div class="fact-ico">${svg(ICON.cal)}</div><div><strong>${escapeHtml(when)}</strong><span>${escapeHtml(time)}</span></div></div>
+          <div class="fact"><div class="fact-ico">${svg(ICON.pin)}</div><div><strong>${escapeHtml(ev.venue)}</strong><span>${escapeHtml([ev.area, ev.city].filter(Boolean).join(", "))} · <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}" target="_blank" rel="noopener">Open in Maps</a></span></div></div>
+          ${ev.organiserName ? `<div class="fact"><div class="fact-ico">${svg(ICON.user)}</div><div><strong>Announced by ${escapeHtml(ev.organiserName)}</strong><span>PulsePass announcer</span></div></div>` : ""}
+        </div>
+        <h2>About this event</h2>
+        <p class="about">${escapeHtml(ev.description || "The announcer hasn't added a description yet.")}</p>
+        <div class="share-row">
+          <button class="btn btn-ghost btn-sm" type="button" data-share>${svg(ICON.share)} Share</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-save="${ev.id}" aria-pressed="${saved}">${svg(ICON.heart)}<span data-label> ${saved ? "Saved" : "Save"}</span></button>
+          ${ev.startsAt ? `<button class="btn btn-ghost btn-sm" type="button" data-ics-event>${svg(ICON.cal)} Add to calendar</button>` : ""}
+          ${canEdit ? `<a class="btn btn-secondary btn-sm" href="#/host/edit/${ev.id}">Edit event</a>` : ""}
+        </div>
+      </div>
+      <aside id="bookingBox">${bookingCard(ev)}</aside>
+    </div>`;
+}
+
+$("eventDetail").addEventListener("input", (e) => {
+  if (e.target.id === "cardNumber") detail.card = e.target.value;
+});
+$("eventDetail").addEventListener("click", (e) => {
+  const ev = detail.ev;
+  const q = e.target.closest("[data-qty]");
+  if (q) {
+    detail.qty = Math.max(1, detail.qty + Number(q.dataset.qty));
+    $("bookingBox").innerHTML = bookingCard(ev);
+    return;
+  }
+  if (e.target.closest("#payBtn")) return book();
+  const join = e.target.closest("[data-join-wait]");
+  if (join) return requireLogin("Sign in to join the waitlist.", () => busy(join, () => joinWaitlist(ev.id)));
+  const leave = e.target.closest("[data-leave-wait]");
+  if (leave) return busy(leave, () => leaveWaitlist(ev.id));
+  if (e.target.closest("[data-reviews]")) return showReviews(ev.id, ev.title);
+  if (e.target.closest("[data-share]")) return shareEvent(ev);
+  if (e.target.closest("[data-ics-event]"))
+    return downloadIcs({ uid: `event-${ev.id}`, title: ev.title, startsAt: ev.startsAt, endsAt: ev.endsAt, location: [ev.venue, ev.area, ev.city].filter(Boolean).join(", "), note: `${location.origin}/#/event/${ev.id}` });
+});
+
+function requireLogin(reason, fn) {
+  if (state.user) return fn();
+  openAuth({
+    reason,
+    then: async () => {
+      render(true);
+      await fn();
+    },
+  });
+}
+
+function book() {
+  const ev = detail.ev;
+  requireLogin(`Sign in to book “${ev.title}”.`, () =>
+    busy($("payBtn"), async () => {
+      const data = await api("/orders", {
+        method: "POST",
+        body: { eventId: ev.id, qty: detail.qty, cardNumber: ($("cardNumber")?.value || "").replace(/\s+/g, "") },
+      });
+      toast(`Booked! ${data.tickets.length} ticket${data.tickets.length > 1 ? "s" : ""}${data.total ? ` · ${pkr(data.total)}` : ""}`, "success");
+      state.staleEvents = true;
+      state.waitlist = state.waitlist.filter((w) => w.eventId !== ev.id);
+      renderOfferBanner();
+      detail.qty = 1;
+      location.hash = `#/tickets/${data.tickets[0].id}`;
+    })
+  );
+}
+
+async function shareEvent(ev) {
+  const url = `${location.origin}/#/event/${ev.id}`;
+  const text = `${ev.title} — ${fmtDate(ev.startsAt)} at ${ev.venue}, ${ev.city}`;
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: ev.title, text, url });
+      return;
+    } catch (err) {
+      if (err.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(`${text}\n${url}`);
+    toast("Link copied — paste it anywhere to share.", "success");
+  } catch {
+    prompt("Copy this link:", url);
+  }
+}
+
+// ---------- waitlist ----------
+async function loadWaitlist() {
+  if (!state.user || !navigator.onLine) return;
+  try {
+    state.waitlist = (await api("/waitlist/mine")).waitlist;
+  } catch {
+    state.waitlist = [];
+  }
+  renderOfferBanner();
+  renderWaitlistBox();
+}
+async function joinWaitlist(eventId) {
+  const { status } = await api(`/events/${eventId}/waitlist`, { method: "POST" });
+  await loadWaitlist();
+  toast(status === "offered" ? "Good news — a seat is held for you right now!" : "You're on the waitlist. We'll hold the next free seat for you.", "success");
+  if (state.route.name === "event") showEvent(eventId);
+}
+async function leaveWaitlist(eventId) {
+  await api(`/events/${eventId}/waitlist`, { method: "DELETE" });
+  await loadWaitlist();
+  toast("You left the waitlist.");
+  if (state.route.name === "event") showEvent(eventId);
+}
+
 function renderOfferBanner() {
   const offer = state.waitlist.find((w) => w.status === "offered");
   const banner = $("offerBanner");
   if (!offer) return banner.classList.add("hidden");
-  const ms = new Date(offer.expiresAt).getTime() - (Date.now() + (state.serverOffset || 0));
+  const ms = new Date(offer.expiresAt).getTime() - now();
   if (ms <= 0) {
     banner.classList.add("hidden");
-    return loadEvents();
+    state.waitlist = state.waitlist.filter((w) => w !== offer);
+    return;
   }
   const m = Math.floor(ms / 60000);
-  const sec = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
-  banner.innerHTML = `🎉 <strong>A seat opened up for you at ${escapeHtml(offer.title)}!</strong>
-    It's held for you for <strong>${m}:${sec}</strong>.
-    <button class="btn-neon" type="button" data-claim="${offer.eventId}">Claim it now</button>`;
+  const s = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
+  banner.innerHTML = `<span><strong>A seat opened up at ${escapeHtml(offer.title)}.</strong> It's held for you for <strong>${m}:${s}</strong>.</span>
+    <a class="btn btn-primary btn-sm" href="#/event/${offer.eventId}">Book it now</a>`;
   banner.classList.remove("hidden");
 }
-$("offerBanner").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-claim]");
-  if (!b) return;
-  state.selectedEventId = Number(b.dataset.claim);
-  $("ticketQty").value = 1;
-  renderEvents();
-  updateCheckout();
-  $("checkoutCard").scrollIntoView({ behavior: "smooth", block: "start" });
+
+function renderWaitlistBox() {
+  const list = state.waitlist;
+  $("waitlistBox").classList.toggle("hidden", !list.length);
+  $("waitlistList").innerHTML = list
+    .map(
+      (w) => `<div class="wait-row"><div><a href="#/event/${w.eventId}"><strong>${escapeHtml(w.title)}</strong></a><br>
+        <span class="small muted">${w.status === "offered" ? "Seat held for you — book now" : `#${w.position} in line`}</span></div>
+        <button class="btn btn-ghost btn-sm" type="button" data-leave-wait="${w.eventId}">Leave</button></div>`
+    )
+    .join("");
+}
+$("waitlistList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-leave-wait]");
+  if (b) busy(b, () => leaveWaitlist(Number(b.dataset.leaveWait)));
 });
 
-// ---------- Verified reviews ----------
-async function showReviews(eventId) {
-  const ev = state.events.find((x) => x.id === eventId);
+// ---------- reviews ----------
+async function showReviews(eventId, title) {
   try {
     const { reviews } = await api(`/events/${eventId}/reviews`);
-    $("reviewsTitle").textContent = `${ev ? ev.title : "Event"} — verified reviews`;
+    $("reviewsTitle").textContent = title ? `Reviews · ${title}` : "Reviews";
     $("reviewsList").innerHTML = reviews.length
       ? reviews
           .map(
             (r) => `<div class="review"><span class="stars">${stars(r.rating)}</span> <strong>${escapeHtml(r.name)}</strong>
-              <span class="pill tiny">✔ Verified attendee</span>${r.comment ? `<p>${escapeHtml(r.comment)}</p>` : ""}</div>`
+              <span class="chip chip-success">Verified attendee</span>${r.comment ? `<p>${escapeHtml(r.comment)}</p>` : ""}</div>`
           )
           .join("")
-      : `<p class="muted">No reviews yet.</p>`;
+      : '<p class="muted">No reviews yet.</p>';
     $("reviewsDialog").showModal();
   } catch (err) {
     toast(err.message, "error");
   }
 }
-$("closeReviews").addEventListener("click", () => $("reviewsDialog").close());
 
-// ---------- Checkout ----------
-function selectedEvent() {
-  return state.events.find((e) => e.id === state.selectedEventId);
+// ---------- calendar ----------
+const icsDate = (d) => new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+function downloadIcs({ uid, title, startsAt, endsAt, location: where, note }) {
+  if (!startsAt) return toast("This event has no date yet.", "error");
+  const start = new Date(startsAt);
+  const end = endsAt ? new Date(endsAt) : new Date(start.getTime() + 3 * 3600e3);
+  const esc = (v) => String(v || "").replace(/[\\,;]/g, (c) => "\\" + c).replace(/\n/g, "\\n");
+  const ics = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//PulsePass//Events//EN", "BEGIN:VEVENT",
+    `UID:${uid}@pulsepass`, `DTSTAMP:${icsDate(Date.now())}`, `DTSTART:${icsDate(start)}`, `DTEND:${icsDate(end)}`,
+    `SUMMARY:${esc(title)}`, `LOCATION:${esc(where)}`, `DESCRIPTION:${esc(note)}`,
+    "BEGIN:VALARM", "TRIGGER:-PT2H", "ACTION:DISPLAY", `DESCRIPTION:${esc(title)} starts in 2 hours`, "END:VALARM",
+    "END:VEVENT", "END:VCALENDAR",
+  ].join("\r\n");
+  download(new Blob([ics], { type: "text/calendar" }), `${title.replace(/[^\w]+/g, "-")}.ics`);
+  toast("Calendar file downloaded — open it to add the event with a 2-hour reminder.", "success");
 }
 
-function updateCheckout() {
-  const ev = selectedEvent();
-  const qty = Math.min(5, Math.max(1, Number($("ticketQty").value) || 1));
-  $("checkoutSummary").value = ev ? `${ev.title} (${ev.type}) — ${pkr(ev.price)} each` : "";
-  $("orderTotal").textContent = pkr(ev ? ev.price * qty : 0);
-}
-$("ticketQty").addEventListener("input", updateCheckout);
-document.querySelectorAll(".qty-btn").forEach((b) =>
-  b.addEventListener("click", () => {
-    $("ticketQty").value = Math.min(5, Math.max(1, (Number($("ticketQty").value) || 1) + Number(b.dataset.step)));
-    updateCheckout();
-  })
-);
-
-$("payBtn").addEventListener("click", () =>
-  busy($("payBtn"), async () => {
-    if (!selectedEvent()) throw new Error("Please choose an event first (click 'Book Ticket').");
-    $("payBtn").textContent = "Processing payment…";
-    const data = await api("/orders", {
-      method: "POST",
-      body: { eventId: state.selectedEventId, qty: Number($("ticketQty").value), cardNumber: $("cardNumber").value },
-    });
-    toast(`Payment approved! ${data.tickets.length} ticket(s) · ${pkr(data.total)}`, "success");
-    await Promise.all([loadEvents(), loadTickets(data.tickets[0].id)]);
-  })
-);
-
-// ---------- My tickets & offline-capable live QR ----------
-// The phone receives a per-ticket key once, then makes a fresh code every 30 s by itself
-// (HMAC-SHA256, like a 2-factor app). Tickets + keys are saved on the device, so the QR still
-// works at a gate with no signal. Screenshots still expire, and a transfer makes old keys useless.
+// ---------- tickets & offline QR wallet ----------
+// The phone gets a per-ticket key once, then makes a fresh code every 30 s by itself (HMAC-SHA256,
+// like a 2-factor app). Tickets + keys are stored on the device, so the QR works with no signal.
 const walletKey = () => `pp_wallet_${state.user?.id}`;
 function loadWallet() {
   try {
@@ -483,19 +858,19 @@ function saveWallet(w) {
     localStorage.setItem(walletKey(), JSON.stringify(w));
   } catch {}
 }
-
 const b64urlToBytes = (s) => {
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
   return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 };
 const bytesToB64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const canMakeCodes = () => !!(window.crypto && crypto.subtle);
-
 async function makeOfflineCode(ticketId, keyB64, slot) {
   const key = await crypto.subtle.importKey("raw", b64urlToBytes(keyB64), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${ticketId}|${slot}`));
   return `${ticketId}.${slot}.${bytesToB64url(sig).slice(0, 22)}`;
 }
+
+const isPast = (t) => t.startsAt && new Date(t.endsAt || t.startsAt).getTime() + (t.endsAt ? 0 : 6 * 3600e3) < now();
 
 async function loadTickets(selectId) {
   let tickets;
@@ -503,39 +878,70 @@ async function loadTickets(selectId) {
     tickets = (await api("/tickets/mine")).tickets;
     const w = loadWallet();
     w.tickets = tickets;
-    // forget keys of tickets I no longer own / can't use
     for (const id of Object.keys(w.keys)) if (!tickets.some((t) => t.id === id && t.status === "valid")) delete w.keys[id];
     saveWallet(w);
     state.offlineTickets = false;
   } catch (err) {
-    if (navigator.onLine && !/fetch|network/i.test(err.message)) throw err;
-    tickets = loadWallet().tickets; // offline: use the copy saved on this device
+    if (navigator.onLine && !/fetch|network/i.test(err.message)) return toast(err.message, "error");
+    tickets = loadWallet().tickets;
     state.offlineTickets = true;
   }
   state.tickets = tickets;
-  const prev = selectId || $("myTicketsSelect").value;
-  $("myTicketsSelect").innerHTML = state.tickets.length
-    ? state.tickets
-        .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.id)} — ${escapeHtml(t.eventTitle)} (${t.status})</option>`)
-        .join("")
-    : `<option value="">No tickets yet</option>`;
-  if (state.tickets.some((t) => t.id === prev)) $("myTicketsSelect").value = prev;
-  await renderTicketDetails();
+  const keep = selectId || state.selectedTicket;
+  const firstUseful = tickets.find((t) => t.status === "valid" && !isPast(t) && t.eventStatus !== "cancelled") || tickets[0];
+  state.selectedTicket = tickets.some((t) => t.id === keep) ? keep : firstUseful?.id || null;
+  renderTicketList();
+  await renderPass();
 }
 
-function currentTicket() {
-  return state.tickets.find((t) => t.id === $("myTicketsSelect").value);
+function ticketRow(t) {
+  const cat = catOf(t.category);
+  const status =
+    t.eventStatus === "cancelled" ? '<span class="chip chip-danger">Cancelled</span>'
+    : t.status === "valid" ? '<span class="chip chip-success">Valid</span>'
+    : t.status === "used" ? '<span class="chip chip-primary">Checked in</span>'
+    : '<span class="chip">Refunded</span>';
+  return `<button type="button" class="ticket-row cat-${cat} ${t.id === state.selectedTicket ? "selected" : ""} ${isPast(t) || t.status === "refunded" ? "past" : ""}" data-ticket="${escapeHtml(t.id)}">
+    <div class="mini-cover">${t.startsAt ? `<div><span>${escapeHtml(monShort(t.startsAt))}</span><b>${escapeHtml(dayNum(t.startsAt))}</b></div>` : svg(CAT_ICONS[cat])}</div>
+    <div class="t-main"><div class="t-title">${escapeHtml(t.eventTitle)}</div>
+      <div class="t-sub">${escapeHtml(fmtDate(t.startsAt))} · ${escapeHtml(t.area || t.venue || "")}${t.city ? `, ${escapeHtml(t.city)}` : ""}</div></div>
+    ${status}
+  </button>`;
 }
+
+function renderTicketList() {
+  const list = state.tickets;
+  if (!list.length) {
+    $("ticketList").innerHTML = `<div class="card empty-state"><h3>No tickets yet</h3><p>When you book an event, your ticket appears here — ready to scan at the door.</p><a class="btn btn-primary" href="#/">Find an event</a></div>`;
+    return;
+  }
+  const upcoming = list.filter((t) => t.status === "valid" && !isPast(t) && t.eventStatus !== "cancelled");
+  const rest = list.filter((t) => !upcoming.includes(t));
+  $("ticketList").innerHTML =
+    (state.offlineTickets ? '<div class="notice notice-warn">Offline — showing tickets saved on this device. QR codes still work.</div>' : "") +
+    (upcoming.length ? `<p class="list-label">Upcoming</p>${upcoming.map(ticketRow).join("")}` : "") +
+    (rest.length ? `<p class="list-label">Past &amp; other</p>${rest.map(ticketRow).join("")}` : "");
+}
+$("ticketList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-ticket]");
+  if (!b) return;
+  state.selectedTicket = b.dataset.ticket;
+  history.replaceState(null, "", `#/tickets/${encodeURIComponent(b.dataset.ticket)}`);
+  state.route = parseRoute();
+  renderTicketList();
+  renderPass();
+  if (matchMedia("(max-width: 980px)").matches) $("passPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+const currentTicket = () => state.tickets.find((t) => t.id === state.selectedTicket);
 
 function drawQr(text) {
   state.liveQrToken = text;
   $("qrCodeBox").innerHTML = "";
-  if (window.QRCode) new QRCode($("qrCodeBox"), { text, width: 125, height: 125, correctLevel: QRCode.CorrectLevel.M });
+  if (window.QRCode) new QRCode($("qrCodeBox"), { text, width: 170, height: 170, correctLevel: QRCode.CorrectLevel.M });
   else $("qrCodeBox").innerHTML = `<div class="qr-void small">${escapeHtml(text)}</div>`;
 }
-
 const slotNow = () => Math.floor((Date.now() + (state.qrKey?.offset || 0)) / 1000 / (state.qrKey?.slotSeconds || 30));
-
 async function refreshOfflineCode(force = false) {
   const k = state.qrKey;
   if (!k) return;
@@ -546,42 +952,42 @@ async function refreshOfflineCode(force = false) {
   if (state.qrKey === k) drawQr(code);
 }
 
-async function renderTicketDetails() {
+async function renderPass() {
   const t = currentTicket();
-  const badge = $("tktStatusBadge");
-  $("qrCodeBox").innerHTML = "";
-  state.liveQrToken = "";
-  state.qrExpiresAt = 0;
   state.qrKey = null;
   state.qrSlot = null;
+  state.qrExpiresAt = 0;
+  state.liveQrToken = "";
+  $("qrCodeBox").innerHTML = "";
   $("reviewForm").classList.add("hidden");
-  $("tktOffline").textContent = "";
+  $("passOffline").textContent = "";
+  $("passNote").textContent = "";
+  $("passPanel").classList.toggle("hidden", !t);
+  if (!t) return;
+  const cat = catOf(t.category);
+  $("passCategory").textContent = `${cat} · ${t.city || ""}`;
+  $("passTitle").textContent = t.eventTitle;
+  $("passMeta").textContent = `${fmtDate(t.startsAt)} · ${[t.venue, t.area].filter(Boolean).join(", ")}`;
+  $("passId").textContent = t.id;
+  $("passHolder").textContent = t.owner;
+  $("passType").textContent = t.type || "General";
+  $("passPrice").textContent = priceLabel(t.price);
+  if (t.transferredFrom) $("passNote").textContent = `Sent to you by ${t.transferredFrom}.`;
+  const cancelled = t.eventStatus === "cancelled";
+  const status = $("passStatus");
+  status.textContent = cancelled ? "Event cancelled" : { valid: "Valid", used: "Checked in", refunded: "Refunded" }[t.status] || t.status;
+  status.className = `chip ${cancelled ? "chip-danger" : t.status === "valid" ? "chip-success" : t.status === "used" ? "chip-primary" : ""}`;
+  const valid = t.status === "valid" && !cancelled;
+  ["calendarBtn", "directionsBtn"].forEach((id) => ($(id).disabled = false));
+  ["refundBtn", "transferBtn"].forEach((id) => ($(id).disabled = !valid || isPast(t) || !navigator.onLine));
+  ["copyTokenBtn", "printBtn"].forEach((id) => ($(id).disabled = !valid));
 
-  const ticketButtons = ["refundBtn", "transferBtn", "calendarBtn", "directionsBtn", "copyTokenBtn", "printPdfBtn"];
-  if (!t) {
-    $("tktEventTitle").textContent = "No ticket yet";
-    $("tktTypeOwner").textContent = "Book a ticket to see your live QR";
-    $("tktExtra").textContent = "";
-    badge.textContent = "STATUS: --";
-    badge.className = "badge";
-    ticketButtons.forEach((id) => ($(id).disabled = true));
-    return;
-  }
-  ticketButtons.forEach((id) => ($(id).disabled = false));
-  $("tktEventTitle").textContent = `${t.eventTitle} (${t.id})`;
-  $("tktTypeOwner").textContent = `${t.type} · ${t.owner} · ${fmtDate(t.startsAt)}`;
-  $("tktExtra").textContent = t.transferredFrom ? `🎁 Transferred to you by ${t.transferredFrom}` : "";
-  badge.textContent = `STATUS: ${t.status.toUpperCase()}`;
-  badge.className = `badge badge-${t.status}`;
-  $("refundBtn").disabled = t.status !== "valid";
-  $("transferBtn").disabled = t.status !== "valid";
-  $("copyTokenBtn").disabled = t.status !== "valid";
-
-  if (t.status !== "valid") {
-    $("qrCodeBox").innerHTML = `<div class="qr-void">${t.status === "used" ? "✔ CHECKED IN" : "REFUNDED"}</div>`;
+  if (!valid) {
+    $("qrCodeBox").innerHTML =
+      t.status === "used" ? '<div class="qr-void ok">✓ CHECKED IN</div>' : `<div class="qr-void">${cancelled ? "EVENT CANCELLED<br><small>Refunded</small>" : "REFUNDED"}</div>`;
     if (t.status === "used") {
       $("reviewForm").classList.remove("hidden");
-      $("reviewTitle").textContent = t.reviewed ? "Thanks for your review! You can update it:" : "You were there — rate this event:";
+      $("reviewTitle").textContent = t.reviewed ? "Thanks for your review — update it anytime" : "You were there. How was it?";
     }
     return;
   }
@@ -590,13 +996,12 @@ async function renderTicketDetails() {
   let keyInfo = null;
   try {
     const qr = await api(`/tickets/${encodeURIComponent(t.id)}/qr`);
-    if (currentTicket()?.id !== t.id) return; // switched ticket meanwhile
-    if (!qr.token) return loadTickets(); // status changed (e.g. just scanned)
+    if (currentTicket()?.id !== t.id) return;
+    if (!qr.token) return loadTickets();
     keyInfo = { key: qr.key, offset: qr.serverTime - Date.now(), slotSeconds: qr.slotSeconds };
     wallet.keys[t.id] = keyInfo;
     saveWallet(wallet);
     if (!canMakeCodes() || !qr.key) {
-      // old browser without Web Crypto: show the server's code and fetch a new one each slot
       state.qrSlotSeconds = qr.slotSeconds;
       state.qrExpiresAt = Date.now() + qr.secondsLeft * 1000;
       return drawQr(qr.token);
@@ -608,18 +1013,14 @@ async function renderTicketDetails() {
   if (!canMakeCodes()) return toast("This browser can't make QR codes offline.", "error");
   state.qrKey = { ticketId: t.id, ...keyInfo };
   state.qrSlotSeconds = keyInfo.slotSeconds;
-  $("tktOffline").textContent = navigator.onLine ? "🔒 Saved on this device — works offline" : "📴 Offline mode — QR made on your phone";
-  if (!navigator.onLine && !state.scrolledToTicket) {
-    state.scrolledToTicket = true; // at the gate with no signal: show the ticket first
-    $("ticketCardBox").scrollIntoView({ block: "center" });
-  }
+  $("passOffline").textContent = navigator.onLine ? "Saved on this device — works without internet" : "Offline mode — code generated on your phone";
   await refreshOfflineCode(true);
 }
-$("myTicketsSelect").addEventListener("change", renderTicketDetails);
 
-// Every second: countdown bar, new offline code when the slot changes, waitlist banner timer.
+// Every second: QR countdown + new code each slot; waitlist hold timer.
 setInterval(() => {
-  if (state.view === "attendee") renderOfferBanner();
+  renderOfferBanner();
+  if (state.route.name !== "tickets") return;
   const slotSec = state.qrSlotSeconds || 30;
   let left;
   if (state.qrKey) {
@@ -628,75 +1029,60 @@ setInterval(() => {
     refreshOfflineCode();
   } else if (state.qrExpiresAt) {
     left = Math.max(0, Math.ceil((state.qrExpiresAt - Date.now()) / 1000));
-    if (left === 0 && state.view === "attendee" && !document.hidden) {
+    if (left === 0 && !document.hidden) {
       state.qrExpiresAt = 0;
-      renderTicketDetails();
+      renderPass();
     }
   } else {
     $("qrTimer").textContent = "";
     $("qrTimerBar").style.width = "0%";
     return;
   }
-  $("qrTimer").textContent = `QR changes in ${left}s`;
+  $("qrTimer").textContent = `New code in ${left}s`;
   $("qrTimerBar").style.width = `${(left / slotSec) * 100}%`;
 }, 1000);
 
-// ---------- Transfer, calendar, directions, review ----------
 $("transferBtn").addEventListener("click", () => {
   const t = currentTicket();
   if (!t) return;
-  const email = prompt(`Send ${t.id} (${t.eventTitle}) to a friend.\n\nTheir PulsePass account email:`);
+  const email = prompt(`Send ticket ${t.id} (${t.eventTitle}) to a friend.\n\nTheir PulsePass account email:`);
   if (!email) return;
-  if (!confirm(`Transfer this ticket to ${email.trim()}? Your QR for it will stop working immediately.`)) return;
+  if (!confirm(`Send this ticket to ${email.trim()}? Your QR for it stops working immediately.`)) return;
   busy($("transferBtn"), async () => {
     const data = await api(`/tickets/${encodeURIComponent(t.id)}/transfer`, { method: "POST", body: { email } });
-    toast(`Ticket sent to ${data.to}. 🎁`, "success");
+    toast(`Ticket sent to ${data.to}.`, "success");
+    state.selectedTicket = null;
     await loadTickets();
   });
 });
-
-function icsDate(d) {
-  return new Date(d).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-}
 $("calendarBtn").addEventListener("click", () => {
   const t = currentTicket();
-  if (!t) return;
-  if (!t.startsAt) return toast("This event has no date yet.", "error");
-  const start = new Date(t.startsAt);
-  const end = new Date(start.getTime() + 3 * 3600e3);
-  const esc = (v) => String(v).replace(/[\\,;]/g, (c) => "\\" + c).replace(/\n/g, "\\n");
-  const ics = [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//PulsePass//Tickets//EN",
-    "BEGIN:VEVENT",
-    `UID:${t.id}@pulsepass`,
-    `DTSTAMP:${icsDate(Date.now())}`,
-    `DTSTART:${icsDate(start)}`,
-    `DTEND:${icsDate(end)}`,
-    `SUMMARY:${esc(t.eventTitle)}`,
-    `LOCATION:${esc(t.venue || "")}`,
-    `DESCRIPTION:${esc(`PulsePass ticket ${t.id}. Open PulsePass at the gate to show your live QR.`)}`,
-    "BEGIN:VALARM",
-    "TRIGGER:-PT2H",
-    "ACTION:DISPLAY",
-    `DESCRIPTION:${esc(t.eventTitle)} starts in 2 hours`,
-    "END:VALARM",
-    "END:VEVENT",
-    "END:VCALENDAR",
-  ].join("\r\n");
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
-  a.download = `${t.eventTitle.replace(/[^\w]+/g, "-")}.ics`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast("Calendar file downloaded — open it to add the event (with a 2-hour reminder).", "success");
+  if (t) downloadIcs({ uid: t.id, title: t.eventTitle, startsAt: t.startsAt, endsAt: t.endsAt, location: [t.venue, t.area, t.city].filter(Boolean).join(", "), note: `PulsePass ticket ${t.id}. Open PulsePass at the gate to show your live QR.` });
 });
-
 $("directionsBtn").addEventListener("click", () => {
   const t = currentTicket();
+  if (t) window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([t.venue, t.area, t.city].filter(Boolean).join(", "))}`, "_blank", "noopener");
+});
+$("copyTokenBtn").addEventListener("click", async () => {
+  if (!state.liveQrToken) return toast("This ticket has no live code.", "error");
+  try {
+    await navigator.clipboard.writeText(state.liveQrToken);
+    toast("Code copied. It's valid for about 30 seconds.", "success");
+  } catch {
+    prompt("Copy this code:", state.liveQrToken);
+  }
+});
+$("printBtn").addEventListener("click", () => window.print());
+$("refundBtn").addEventListener("click", () => {
+  const t = currentTicket();
   if (!t) return;
-  window.open(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(t.venue || t.eventTitle)}`, "_blank", "noopener");
+  if (!confirm(`Refund ticket ${t.id}${t.price ? ` for ${pkr(t.price)}` : ""}? This can't be undone.`)) return;
+  busy($("refundBtn"), async () => {
+    const data = await api(`/tickets/${encodeURIComponent(t.id)}/refund`, { method: "POST" });
+    toast(data.refunded ? `Refunded ${pkr(data.refunded)} to your sandbox card.` : "Ticket cancelled.", "success");
+    state.staleEvents = true;
+    await loadTickets(t.id);
+  });
 });
 
 let chosenRating = 0;
@@ -713,49 +1099,230 @@ $("reviewForm").addEventListener("submit", (e) => {
   busy($("reviewForm").querySelector("button[type=submit]"), async () => {
     if (!chosenRating) throw new Error("Tap the stars to choose a rating.");
     await api(`/events/${t.eventId}/reviews`, { method: "POST", body: { rating: chosenRating, comment: $("reviewComment").value } });
-    toast("Thanks! Your verified review is live. ⭐", "success");
+    toast("Thanks — your verified review is live.", "success");
     $("reviewComment").value = "";
-    await Promise.all([loadEvents(), loadTickets(t.id)]);
+    state.staleEvents = true;
+    await loadTickets(t.id);
   });
 });
 
-$("copyTokenBtn").addEventListener("click", async () => {
-  if (!state.liveQrToken) return toast("Select a valid ticket first.", "error");
+// ---------- announcer (host) ----------
+function renderHost(params) {
+  const sub = params[0] || "dashboard";
+  const tab = sub === "edit" ? "new" : sub;
+  document.querySelectorAll("#view-host .tabs a").forEach((a) => a.classList.toggle("active", a.dataset.tab === tab));
+  document.title = "Announce · PulsePass";
+  const host = isHost();
+  $("hostGate").classList.toggle("hidden", host);
+  document.querySelector("#view-host .tabs").classList.toggle("hidden", !host);
+  ["hostDashboard", "hostForm", "hostScan"].forEach((id) => $(id).classList.add("hidden"));
+  if (!host) {
+    const pending = !!state.user.organiserRequested;
+    $("becomeHostBtn").textContent = pending ? "Request sent — waiting for admin" : "Become an announcer";
+    $("becomeHostBtn").disabled = pending;
+    return;
+  }
+  if (sub === "new" || sub === "edit") {
+    $("hostForm").classList.remove("hidden");
+    openEventForm(sub === "edit" ? Number(params[1]) : null);
+  } else if (sub === "scan") {
+    $("hostScan").classList.remove("hidden");
+    loadHostStats();
+    setTimeout(() => $("scannerInput").focus(), 50);
+  } else {
+    $("hostDashboard").classList.remove("hidden");
+    loadHostStats();
+  }
+}
+
+async function becomeHost(btn) {
+  await busy(btn, async () => {
+    const { user } = await api("/auth/request-organiser", { method: "POST" });
+    setSession({ user });
+    toast(user.role === "organiser" ? "You're an announcer now — publish your first event!" : "Request sent. The admin will approve it soon.", "success");
+    render(true);
+  });
+}
+$("becomeHostBtn").addEventListener("click", () => becomeHost($("becomeHostBtn")));
+$("requestOrganiserBtn").addEventListener("click", () => becomeHost($("requestOrganiserBtn")));
+
+async function loadHostStats() {
   try {
-    await navigator.clipboard.writeText(state.liveQrToken);
-    toast("Live QR code copied. Paste it into the organiser's gate scanner.", "success");
-  } catch {
-    prompt("Copy this QR code:", state.liveQrToken);
+    const { totals, events } = await api("/stats/organiser");
+    state.hostEvents = events;
+    $("stSold").textContent = totals.sold.toLocaleString();
+    $("stRevenue").textContent = pkr(totals.revenue);
+    $("stCheckins").textContent = totals.checkins.toLocaleString();
+    $("stRefunds").textContent = totals.refunds.toLocaleString();
+    $("crowdCount").textContent = totals.checkins;
+    $("hostEvents").innerHTML = events.length
+      ? events
+          .map((e) => {
+            const pct = Math.round((e.soldCount / e.limit) * 100);
+            const ended = e.startsAt && new Date(e.startsAt).getTime() < now();
+            const chip = e.status === "cancelled" ? '<span class="chip chip-danger">Cancelled</span>' : ended ? '<span class="chip">Past</span>' : '<span class="chip chip-success">On sale</span>';
+            return `<tr>
+              <td><a href="#/event/${e.id}"><strong>${escapeHtml(e.title)}</strong></a><br>
+                <span class="small muted">${escapeHtml(fmtDate(e.startsAt))} · ${escapeHtml(e.city)}</span> ${chip}</td>
+              <td>${e.soldCount}/${e.limit}${e.waiting ? ` <span class="small accent-text">+${e.waiting} waiting</span>` : ""}<div class="progress"><span style="width:${pct}%"></span></div></td>
+              <td>${escapeHtml(pkr(e.revenue))}</td>
+              <td>${e.checkins}</td>
+              <td><div class="row-actions">
+                ${e.status === "active" ? `<a class="btn btn-ghost btn-sm" href="#/host/edit/${e.id}">Edit</a>` : ""}
+                <button class="btn btn-ghost btn-sm" type="button" data-csv="${e.id}">Guest list</button>
+                ${e.status === "active" && !ended ? `<button class="btn btn-danger-ghost btn-sm" type="button" data-cancel-event="${e.id}">Cancel</button>` : ""}
+              </div></td></tr>`;
+          })
+          .join("")
+      : `<tr><td colspan="5"><div class="empty-state"><h3>No events yet</h3><p>Announce your first event — it takes about a minute.</p><a class="btn btn-primary" href="#/host/new">Create event</a></div></td></tr>`;
+  } catch (err) {
+    toast(err.message, "error");
+  }
+}
+
+$("hostEvents").addEventListener("click", (e) => {
+  const csv = e.target.closest("[data-csv]");
+  if (csv)
+    return busy(csv, async () => {
+      const res = await api(`/events/${csv.dataset.csv}/attendees.csv`, { raw: true });
+      download(await res.blob(), `guest-list-${csv.dataset.csv}.csv`);
+      toast("Guest list downloaded (opens in Excel / Sheets).", "success");
+    });
+  const cancel = e.target.closest("[data-cancel-event]");
+  if (cancel) {
+    const ev = state.hostEvents.find((x) => x.id === Number(cancel.dataset.cancelEvent));
+    if (!confirm(`Cancel “${ev?.title}”? Every ticket holder is refunded automatically. This can't be undone.`)) return;
+    busy(cancel, async () => {
+      const { refunded } = await api(`/events/${cancel.dataset.cancelEvent}/cancel`, { method: "POST" });
+      toast(`Event cancelled. ${refunded.count} ticket(s) refunded (${pkr(refunded.amount)}).`, "success");
+      state.staleEvents = true;
+      state.meta = null;
+      loadHostStats();
+    });
   }
 });
 
-$("printPdfBtn").addEventListener("click", () => {
-  if (!currentTicket()) return toast("Book a ticket first.", "error");
-  window.print();
+// event form
+$("fCategory").innerHTML = CATEGORIES.map((c) => `<option>${c}</option>`).join("");
+const pad = (n) => String(n).padStart(2, "0");
+const toLocalInput = (iso) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+function setFormCity(city) {
+  state.formCity = city;
+  document.querySelectorAll("#fCity [data-city]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.city === city);
+    b.setAttribute("aria-checked", b.dataset.city === city);
+  });
+  $("areaList").innerHTML = AREAS[city].map((a) => `<option value="${a}">`).join("");
+  renderPreview();
+}
+$("fCity").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-city]");
+  if (b) setFormCity(b.dataset.city);
 });
 
-$("refundBtn").addEventListener("click", () => {
-  const t = currentTicket();
-  if (!t) return;
-  if (!confirm(`Refund ${t.id} for ${pkr(t.price)}? This cannot be undone.`)) return;
-  busy($("refundBtn"), async () => {
-    const data = await api(`/tickets/${encodeURIComponent(t.id)}/refund`, { method: "POST" });
-    toast(`Refunded ${pkr(data.refunded)} to your sandbox card.`, "success");
-    await Promise.all([loadEvents(), loadTickets()]);
+async function openEventForm(id) {
+  state.editing = id || null;
+  $("eventFormTitle").textContent = id ? "Edit event" : "New event";
+  $("eventSubmit").textContent = id ? "Save changes" : "Publish event";
+  let ev = null;
+  if (id) {
+    ev = state.hostEvents.find((x) => x.id === id);
+    if (!ev) {
+      try {
+        ev = (await api(`/events/${id}`)).event;
+      } catch (err) {
+        toast(err.message, "error");
+        location.hash = "#/host";
+        return;
+      }
+    }
+  }
+  const start = new Date(Date.now() + 7 * 864e5);
+  start.setHours(19, 0, 0, 0);
+  $("fTitle").value = ev?.title || "";
+  $("fCategory").value = ev?.category || "Music";
+  $("fArea").value = ev?.area || "";
+  $("fVenue").value = ev?.venue || "";
+  $("fStart").value = ev ? toLocalInput(ev.startsAt) : toLocalInput(start);
+  $("fEnd").value = ev ? toLocalInput(ev.endsAt) : "";
+  $("fType").value = ev?.type || "General";
+  $("fPrice").value = ev ? ev.price : 1000;
+  $("fLimit").value = ev ? ev.limit : 100;
+  $("fDesc").value = ev?.description || "";
+  setFormCity(ev?.city || state.city || "Islamabad");
+  if (!id) $("fTitle").focus();
+}
+
+function formBody() {
+  const iso = (v) => {
+    const d = v ? new Date(v) : null;
+    return d && !Number.isNaN(d.getTime()) ? d.toISOString() : null;
+  };
+  return {
+    title: $("fTitle").value.trim(),
+    category: $("fCategory").value,
+    city: state.formCity,
+    area: $("fArea").value.trim(),
+    venue: $("fVenue").value.trim(),
+    startsAt: iso($("fStart").value),
+    endsAt: iso($("fEnd").value),
+    type: $("fType").value.trim() || "General",
+    price: Math.round(Number($("fPrice").value) || 0),
+    limit: Math.round(Number($("fLimit").value) || 0),
+    description: $("fDesc").value.trim(),
+  };
+}
+
+function renderPreview() {
+  const b = formBody();
+  const seats = Math.max(1, b.limit);
+  $("eventPreview").innerHTML = eventCard({ id: 0, title: b.title || "Your event name", category: b.category, city: b.city, area: b.area, venue: b.venue || "Venue", startsAt: b.startsAt, price: b.price, limit: seats, sold: 0, seatsLeft: seats });
+}
+$("eventForm").addEventListener("input", renderPreview);
+$("eventForm").addEventListener("change", renderPreview);
+
+$("eventForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  busy($("eventSubmit"), async () => {
+    const body = formBody();
+    if (!body.title) throw new Error("Give your event a name.");
+    if (!body.venue) throw new Error("Add the venue.");
+    if (!body.startsAt) throw new Error("Choose when it starts.");
+    if (state.editing) {
+      await api(`/events/${state.editing}`, { method: "PATCH", body });
+      toast("Changes saved.", "success");
+      state.staleEvents = true;
+      location.hash = `#/event/${state.editing}`;
+    } else {
+      const { id } = await api("/events", { method: "POST", body });
+      toast("Your event is live!", "success");
+      state.staleEvents = true;
+      state.meta = null;
+      location.hash = `#/event/${id}`;
+    }
   });
 });
 
-// ---------- Gate scanner ----------
+// gate scanner
 async function verifyToken(raw) {
-  const box = $("scanResultBox");
-  if (!raw) return toast("Paste or scan a QR code first.", "error");
+  const box = $("scanResult");
+  if (!raw) return toast("Scan or paste a ticket code first.", "error");
   try {
     const result = await api("/scan", { method: "POST", body: { token: raw } });
-    box.textContent = result.reason;
+    box.textContent = result.reason.replace(/^(VALID|REJECTED): /, (_m, w) => (w === "VALID" ? "✓ " : "✕ "));
     box.className = `scan-result ${result.ok ? "scan-ok" : "scan-bad"}`;
     if (navigator.vibrate) navigator.vibrate(result.ok ? 80 : [60, 60, 60]);
+    const li = document.createElement("li");
+    li.innerHTML = `<span class="dot" style="background:var(--${result.ok ? "success" : "danger"})"></span><span><strong>${escapeHtml(fmtTime(new Date().toISOString()))}</strong> · ${escapeHtml(result.reason)}</span>`;
+    $("scanLog").prepend(li);
+    while ($("scanLog").children.length > 8) $("scanLog").lastChild.remove();
     $("scannerInput").value = "";
-    loadOrganiserStats();
+    loadHostStats();
   } catch (err) {
     box.textContent = err.message;
     box.className = "scan-result scan-bad";
@@ -765,8 +1332,6 @@ $("verifyScanBtn").addEventListener("click", () => busy($("verifyScanBtn"), () =
 $("scannerInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("verifyScanBtn").click();
 });
-
-// Camera scanning (phone at the gate) using html5-qrcode.
 let lastCameraToken = "";
 async function startCamera() {
   if (!window.Html5Qrcode) return toast("Camera scanner failed to load.", "error");
@@ -774,11 +1339,11 @@ async function startCamera() {
   state.scanner = new Html5Qrcode("cameraReader");
   try {
     await state.scanner.start({ facingMode: "environment" }, { fps: 10, qrbox: 220 }, (text) => {
-      if (text === lastCameraToken) return; // avoid double-submitting the same frame
+      if (text === lastCameraToken) return;
       lastCameraToken = text;
       verifyToken(text);
     });
-    $("cameraBtn").textContent = "■ Stop camera";
+    $("cameraBtn").textContent = "Stop camera";
   } catch (err) {
     toast(`Camera unavailable: ${err.message || err}`, "error");
     stopCamera();
@@ -786,61 +1351,17 @@ async function startCamera() {
 }
 function stopCamera() {
   if (state.scanner) {
-    state.scanner.stop().catch(() => {}).finally(() => state.scanner?.clear());
+    const s = state.scanner;
     state.scanner = null;
+    s.stop().catch(() => {}).finally(() => s.clear());
   }
   lastCameraToken = "";
   $("cameraReader").classList.add("hidden");
-  $("cameraBtn").textContent = "📷 Use camera";
+  $("cameraBtn").textContent = "Use camera";
 }
 $("cameraBtn").addEventListener("click", () => (state.scanner ? stopCamera() : startCamera()));
 
-// ---------- Organiser ----------
-$("createEventForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  const btn = $("createEventForm").querySelector("button[type=submit]");
-  busy(btn, async () => {
-    const date = $("newEventDate").value;
-    await api("/events", {
-      method: "POST",
-      body: {
-        title: $("newEventTitle").value,
-        venue: $("newEventVenue").value,
-        description: $("newEventDesc").value,
-        type: $("newTicketType").value,
-        price: Number($("newTicketPrice").value),
-        limit: Number($("newTicketLimit").value),
-        startsAt: date ? new Date(date).toISOString() : null,
-      },
-    });
-    toast("Event published! 🎉", "success");
-    ["newEventTitle", "newEventVenue", "newEventDesc", "newEventDate"].forEach((id) => ($(id).value = ""));
-    loadOrganiserStats();
-  });
-});
-
-async function loadOrganiserStats() {
-  try {
-    const { totals, events } = await api("/stats/organiser");
-    $("orgSold").textContent = totals.sold;
-    $("orgRevenue").textContent = totals.revenue.toLocaleString();
-    $("orgRefunds").textContent = totals.refunds;
-    $("orgCheckins").textContent = totals.checkins;
-    $("crowdCount").textContent = totals.checkins;
-    $("orgEventsTable").innerHTML = events.length
-      ? events
-          .map(
-            (e) => `<tr><td>${escapeHtml(e.title)}</td><td>${e.soldCount}/${e.limit}</td>
-                    <td>${e.revenue.toLocaleString()}</td><td>${e.checkins}</td></tr>`
-          )
-          .join("")
-      : `<tr><td colspan="4" class="muted">You have not published any events yet.</td></tr>`;
-  } catch (err) {
-    toast(err.message, "error");
-  }
-}
-
-// ---------- Admin ----------
+// ---------- admin ----------
 async function loadAdmin() {
   try {
     const { counts, logs } = await api("/admin/overview");
@@ -850,21 +1371,19 @@ async function loadAdmin() {
     $("admFraud").textContent = counts.fraudAttempts;
     $("pendingBadge").textContent = counts.pendingOrganisers ? `${counts.pendingOrganisers} waiting for approval` : "";
     $("pendingBadge").classList.toggle("hidden", !counts.pendingOrganisers);
-    $("adminLogsList").innerHTML = logs
-      .map((l) => `<div class="log-item"><span class="muted small">${escapeHtml(new Date(l.createdAt).toLocaleString())}</span><br>${escapeHtml(l.message)}</div>`)
-      .join("");
+    $("adminLogsList").innerHTML = logs.length
+      ? logs.map((l) => `<div class="log-item"><span class="muted small">${escapeHtml(fmtDate(l.createdAt))}</span><br>${escapeHtml(l.message)}</div>`).join("")
+      : '<p class="muted">No blocked scans. All quiet.</p>';
   } catch (err) {
     toast(err.message, "error");
   }
 }
-
-// ---------- Admin: users ----------
 let userSearchTimer;
 $("userSearch").addEventListener("input", () => {
   clearTimeout(userSearchTimer);
   userSearchTimer = setTimeout(loadUsers, 250);
 });
-
+const ROLE_LABEL = { attendee: "Attendee", organiser: "Announcer", admin: "Admin" };
 async function loadUsers() {
   try {
     const { users } = await api(`/admin/users?q=${encodeURIComponent($("userSearch").value.trim())}`);
@@ -872,64 +1391,52 @@ async function loadUsers() {
       ? users
           .map((u) => {
             const self = u.id === state.user.id;
-            const options = ["attendee", "organiser", "admin"]
-              .map((r) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${r}</option>`)
-              .join("");
+            const options = Object.entries(ROLE_LABEL).map(([r, l]) => `<option value="${r}" ${r === u.role ? "selected" : ""}>${l}</option>`).join("");
             return `<tr>
-              <td>${escapeHtml(u.name)}<br><span class="muted small">${escapeHtml(u.email)}</span>
-                ${u.organiserRequested ? `<br><span class="pending-tag">Wants to be an organiser</span>` : ""}
-                ${u.locked ? `<br><span class="pending-tag">🔒 Locked (too many wrong passwords)</span>` : ""}</td>
+              <td><strong>${escapeHtml(u.name)}</strong><br><span class="muted small">${escapeHtml(u.email)}</span>
+                ${u.organiserRequested ? '<br><span class="chip chip-warn">Wants to announce events</span>' : ""}
+                ${u.locked ? '<br><span class="chip chip-danger">Locked — too many wrong passwords</span>' : ""}</td>
               <td>${u.tickets}</td>
-              <td><select class="role-select" data-user="${u.id}" ${self ? "disabled title='You cannot change your own role'" : ""}>${options}</select></td>
-              <td class="row-actions">
-                ${u.organiserRequested ? `<button class="btn-neon" type="button" data-approve="${u.id}">Approve</button>` : ""}
-                ${u.locked ? `<button class="btn-cyan" type="button" data-unlock="${u.id}">Unlock</button>` : ""}
-                ${self ? "" : `<button class="btn-ghost" type="button" data-reset="${u.id}" data-name="${escapeHtml(u.name)}">Reset password</button>`}
-              </td>
-            </tr>`;
+              <td><select data-user="${u.id}" aria-label="Role for ${escapeHtml(u.name)}" ${self ? "disabled title='You cannot change your own role'" : ""}>${options}</select></td>
+              <td><div class="row-actions">
+                ${u.organiserRequested ? `<button class="btn btn-primary btn-sm" type="button" data-approve="${u.id}">Approve</button>` : ""}
+                ${u.locked ? `<button class="btn btn-secondary btn-sm" type="button" data-unlock="${u.id}">Unlock</button>` : ""}
+                ${self ? "" : `<button class="btn btn-ghost btn-sm" type="button" data-reset="${u.id}" data-name="${escapeHtml(u.name)}">Reset password</button>`}
+              </div></td></tr>`;
           })
           .join("")
-      : `<tr><td colspan="4" class="muted">No users found.</td></tr>`;
+      : '<tr><td colspan="4" class="muted">No people found.</td></tr>';
   } catch (err) {
     toast(err.message, "error");
   }
 }
-
 async function setRole(userId, role) {
   const { user } = await api(`/admin/users/${userId}`, { method: "PATCH", body: { role } });
-  toast(`${user.name} is now an ${user.role}.`, "success");
+  toast(`${user.name} is now: ${ROLE_LABEL[user.role]}.`, "success");
   await Promise.all([loadUsers(), loadAdmin()]);
 }
-
 $("usersTable").addEventListener("change", (e) => {
   const sel = e.target.closest("[data-user]");
   if (!sel) return;
-  const role = sel.value;
-  if (role === "admin" && !confirm("Give this user full admin access?")) {
-    loadUsers();
-    return;
-  }
-  setRole(sel.dataset.user, role).catch((err) => {
+  if (sel.value === "admin" && !confirm("Give this person full admin access?")) return loadUsers();
+  setRole(sel.dataset.user, sel.value).catch((err) => {
     toast(err.message, "error");
     loadUsers();
   });
 });
-
 $("usersTable").addEventListener("click", (e) => {
   const approve = e.target.closest("[data-approve]");
   if (approve) return busy(approve, () => setRole(approve.dataset.approve, "organiser"));
-
   const unlock = e.target.closest("[data-unlock]");
   if (unlock)
     return busy(unlock, async () => {
       const { user } = await api(`/admin/users/${unlock.dataset.unlock}/unlock`, { method: "POST" });
-      toast(`${user.name} can log in again.`, "success");
+      toast(`${user.name} can sign in again.`, "success");
       await loadUsers();
     });
-
   const reset = e.target.closest("[data-reset]");
   if (reset) {
-    const pw = prompt(`New password for ${reset.dataset.name} (min 8 characters). Tell them the new password yourself.`);
+    const pw = prompt(`New password for ${reset.dataset.name} (at least 8 characters). Tell them the new password yourself.`);
     if (pw === null) return;
     busy(reset, async () => {
       const { user } = await api(`/admin/users/${reset.dataset.reset}/reset-password`, { method: "POST", body: { newPassword: pw } });
@@ -939,39 +1446,55 @@ $("usersTable").addEventListener("click", (e) => {
   }
 });
 
-// Keep dashboards fresh while open (live crowd count / new fraud attempts).
-setInterval(() => {
-  if (document.hidden || !state.user) return;
-  if (state.view === "organiser") loadOrganiserStats();
-  if (state.view === "attendee" && navigator.onLine && Date.now() - (state.lastEventsLoad || 0) > 20000) {
-    state.lastEventsLoad = Date.now();
-    loadEvents();
-  }
-  if (state.view === "admin") loadAdmin();
-}, 10000);
+// ---------- account ----------
+function renderAccount() {
+  const u = state.user;
+  document.title = "Account · PulsePass";
+  $("accountSub").textContent = `Signed in as ${u.email} · ${ROLE_LABEL[u.role] || u.role}`;
+  $("userNameInput").value = u.name;
+  $("userEmail").value = u.email;
+  $("organiserRequestBox").classList.toggle("hidden", u.role !== "attendee");
+  $("requestOrganiserBtn").disabled = !!u.organiserRequested;
+  $("requestOrganiserBtn").textContent = u.organiserRequested ? "Request sent — waiting for admin" : "Become an announcer";
+  $("organiserNotice").classList.toggle("hidden", !(u.role === "attendee" && u.organiserRequested));
+  $("organiserNotice").textContent = "Your request to announce events is waiting for the admin's approval.";
+}
+$("profileForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  busy($("profileForm").querySelector("button"), async () => {
+    const data = await api("/auth/me", { method: "PATCH", body: { name: $("userNameInput").value } });
+    setSession(data);
+    renderAccount();
+    toast("Profile saved.", "success");
+  });
+});
+$("passwordForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  busy($("passwordForm").querySelector("button[type=submit]"), async () => {
+    if ($("newPassword").value !== $("newPassword2").value) throw new Error("The two new passwords don't match.");
+    await api("/auth/password", { method: "POST", body: { currentPassword: $("currentPassword").value, newPassword: $("newPassword").value } });
+    $("passwordForm").reset();
+    toast("Password updated.", "success");
+  });
+});
 
-// ---------- Init ----------
-// If the server is misconfigured (database / secrets), say so plainly instead of failing every login.
+// ---------- setup check, PWA, offline ----------
 async function checkSetup() {
   const banner = $("setupBanner");
   if (!navigator.onLine) return;
   try {
-    const res = await fetch("/api/health");
+    const res = await fetch("/api/health", { cache: "no-store" });
     const data = await res.json().catch(() => null);
     if (!data) throw new Error(`The server answered with status ${res.status} instead of the app's API.`);
     if (data.ok) return banner.classList.add("hidden");
-    banner.innerHTML = `<strong>The site can't log anyone in yet — server setup problem:</strong><br>${escapeHtml(data.problem)}.<br><br><strong>How to fix:</strong> ${escapeHtml(data.fix)}`;
+    banner.innerHTML = `<strong>Server setup problem — sign-in won't work yet.</strong><br>${escapeHtml(data.problem)}.<br><strong>How to fix:</strong> ${escapeHtml(data.fix)}`;
   } catch (err) {
-    banner.innerHTML = `<strong>Can't reach the PulsePass server.</strong><br>${escapeHtml(err.message)}<br>Open the site from its Vercel link (not GitHub Pages).`;
+    banner.innerHTML = `<strong>Can't reach the PulsePass server.</strong> ${escapeHtml(err.message)}`;
   }
   banner.classList.remove("hidden");
 }
-checkSetup();
 
-// ---------- Installable app + offline indicator ----------
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
-}
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 let installPrompt = null;
 window.addEventListener("beforeinstallprompt", (e) => {
   e.preventDefault();
@@ -985,30 +1508,37 @@ $("installBtn").addEventListener("click", async () => {
   installPrompt = null;
   $("installBtn").classList.add("hidden");
 });
-window.addEventListener("appinstalled", () => toast("PulsePass installed! Open it from your home screen. 📲", "success"));
-
-function updateOnline() {
-  $("offlinePill").classList.toggle("hidden", navigator.onLine);
-  if (navigator.onLine && state.user) refreshView();
-}
+window.addEventListener("appinstalled", () => toast("PulsePass installed — open it from your home screen.", "success"));
 window.addEventListener("online", () => {
+  $("offlinePill").classList.add("hidden");
   toast("Back online.", "success");
-  updateOnline();
+  render(true);
 });
 window.addEventListener("offline", () => {
-  toast("You're offline — your saved tickets and QR codes still work.");
-  updateOnline();
+  $("offlinePill").classList.remove("hidden");
+  toast("You're offline — saved tickets and QR codes still work.");
 });
 $("offlinePill").classList.toggle("hidden", navigator.onLine);
 
+setInterval(() => {
+  if (document.hidden || !navigator.onLine) return;
+  if (state.route.name === "host" && isHost() && state.route.params[0] !== "new" && state.route.params[0] !== "edit") loadHostStats();
+  if (state.route.name === "admin") loadAdmin();
+  if (state.user && state.waitlist.length) loadWaitlist();
+}, 15000);
+
+// ---------- start ----------
 (async function init() {
-  if (state.token) {
+  renderHeader();
+  render();
+  checkSetup();
+  if (state.token && navigator.onLine) {
     try {
-      await startApp();
-      return;
-    } catch {
-      logout();
-    }
+      const { user } = await api("/auth/me");
+      const roleChanged = user.role !== state.user?.role;
+      setSession({ user });
+      loadWaitlist();
+      if (roleChanged) render(true);
+    } catch {}
   }
-  $("authView").classList.remove("hidden");
 })();

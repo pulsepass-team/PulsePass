@@ -2,9 +2,9 @@
 // - App files: network first (so new deploys show up at once), saved copy when offline.
 // - QR / scanner libraries from CDNs: saved copy first.
 // - /api/*: never cached (tickets and keys are saved by the app itself).
-const CACHE = "pulsepass-v3";
+const CACHE = "pulsepass-v4";
 const SHELL = ["/", "/index.html", "/style.css", "/app.js", "/manifest.webmanifest", "/icons/icon.svg", "/icons/icon-192.png"];
-const CDN = ["cdnjs.cloudflare.com", "unpkg.com"];
+const CDN = ["cdnjs.cloudflare.com", "unpkg.com", "fonts.googleapis.com", "fonts.gstatic.com"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -103,3 +103,25 @@ CREATE TABLE IF NOT EXISTS reviews (
 ALTER TABLE ticket_transfers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE waitlist ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reviews ENABLE ROW LEVEL SECURITY;
+
+-- v4: twin-city marketplace (Rawalpindi & Islamabad), categories, edit/cancel, scalable browsing
+ALTER TABLE events ADD COLUMN IF NOT EXISTS city TEXT NOT NULL DEFAULT 'Islamabad'
+  CHECK (city IN ('Islamabad', 'Rawalpindi'));
+ALTER TABLE events ADD COLUMN IF NOT EXISTS area TEXT NOT NULL DEFAULT '';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'Community';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'
+  CHECK (status IN ('active', 'cancelled'));
+ALTER TABLE events ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS events_city_start_idx ON events(city, starts_at);
+CREATE INDEX IF NOT EXISTS events_status_start_idx ON events(status, starts_at);
+CREATE INDEX IF NOT EXISTS events_category_idx ON events(category);
+CREATE INDEX IF NOT EXISTS events_organiser_idx ON events(organiser_id);
+CREATE INDEX IF NOT EXISTS waitlist_user_idx ON waitlist(user_id);
+CREATE INDEX IF NOT EXISTS reviews_event_idx ON reviews(event_id);
+
+-- Give the two original demo events a real home (runs once: only while their area is empty).
+UPDATE events SET city = 'Islamabad', area = 'Lake View Park', category = 'Music', venue = 'Lake View Park Amphitheatre'
+  WHERE title = 'Cyberpunk Music Fest' AND area = '';
+UPDATE events SET city = 'Rawalpindi', area = 'Saddar', category = 'Tech', venue = 'NUST Seminar Hall'
+  WHERE title = 'AI & Web Hackathon' AND area = '';

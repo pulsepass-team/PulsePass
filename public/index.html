@@ -1,293 +1,441 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#000000" />
-  <meta name="description" content="PulsePass — event tickets with live rotating QR codes that work offline." />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PulsePass — Events in Islamabad &amp; Rawalpindi</title>
+  <meta name="description" content="Discover and book events in Islamabad and Rawalpindi. Announce your own event in minutes. Tickets with live QR codes that work offline." />
+  <meta name="theme-color" content="#F7F6F3" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0E1013" media="(prefers-color-scheme: dark)" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="PulsePass" />
-  <title>PulsePass — Neon Event Ticketing</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    // Apply the saved / system theme before the page paints (no flash).
+    (function () {
+      var t = localStorage.getItem("pp_theme");
+      if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
 </head>
 <body>
-  <header class="navbar">
-    <div class="brand">
-      <span class="pulse-dot"></span>
-      <h1>PulsePass</h1>
-    </div>
-    <div class="nav-controls">
-      <span id="offlinePill" class="pill offline-pill hidden">📴 Offline</span>
-      <button id="installBtn" class="btn-cyan nav-btn hidden" type="button">⬇ Install app</button>
-      <span id="navUser" class="muted"></span>
-      <button id="logoutBtn" class="btn-ghost hidden" type="button">Log out</button>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="logo" href="#/" aria-label="PulsePass home">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" class="logo-bg"/><polyline points="6,17 11,17 14,10 18,23 21,14 23,17 26,17" class="logo-line"/></svg>
+        <span>PulsePass</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Main">
+        <a href="#/" data-nav="explore">Explore</a>
+        <a href="#/tickets" data-nav="tickets">My tickets</a>
+        <a href="#/host" data-nav="host">Announce</a>
+        <a href="#/admin" data-nav="admin" class="hidden" id="adminLink">Admin</a>
+      </nav>
+
+      <div class="top-actions">
+        <span id="offlinePill" class="chip chip-warn hidden">Offline</span>
+        <label class="city-picker" title="Choose your city">
+          <span class="sr-only">City</span>
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          <select id="citySelect">
+            <option value="">Islamabad &amp; Rawalpindi</option>
+            <option value="Islamabad">Islamabad</option>
+            <option value="Rawalpindi">Rawalpindi</option>
+          </select>
+        </label>
+        <button id="themeBtn" class="icon-btn" type="button" aria-label="Switch light / dark mode" title="Light / dark mode"></button>
+        <button id="installBtn" class="btn btn-ghost btn-sm hidden" type="button">Install app</button>
+        <button id="signInBtn" class="btn btn-primary btn-sm" type="button">Sign in</button>
+        <a id="accountBtn" class="avatar hidden" href="#/account" aria-label="Your account"></a>
+      </div>
     </div>
   </header>
 
-  <main class="container">
-    <!-- ============ AUTH ============ -->
-    <div id="setupBanner" class="setup-banner hidden" role="alert"></div>
+  <div id="setupBanner" class="banner banner-danger hidden" role="alert"></div>
+  <div id="offerBanner" class="banner banner-offer hidden" role="status"></div>
 
-    <section id="authView" class="card neon-border auth-card hidden">
-      <div class="tabs" role="tablist">
-        <button class="tab active" data-tab="login" type="button" role="tab">Log in</button>
-        <button class="tab" data-tab="register" type="button" role="tab">Create account</button>
+  <main id="main" class="container" tabindex="-1">
+    <!-- ================= EXPLORE ================= -->
+    <section id="view-explore" class="view hidden" aria-labelledby="exploreTitle">
+      <div class="hero">
+        <p class="eyebrow">Islamabad · Rawalpindi</p>
+        <h1 id="exploreTitle">Find something worth showing up for.</h1>
+        <p class="lead">Concerts, meetups, workshops and food nights across the twin cities. Book in seconds — your ticket works even without signal.</p>
+        <form id="searchForm" class="search" role="search">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          <input id="searchInput" type="search" placeholder="Search events, venues or areas (e.g. F-7, Saddar)" aria-label="Search events" autocomplete="off" />
+          <div class="segmented" role="radiogroup" aria-label="City" id="citySegment">
+            <button type="button" data-city="" role="radio">Both</button>
+            <button type="button" data-city="Islamabad" role="radio">Islamabad</button>
+            <button type="button" data-city="Rawalpindi" role="radio">Rawalpindi</button>
+          </div>
+        </form>
       </div>
 
-      <form id="authForm" novalidate>
-        <div id="nameField" class="hidden">
-          <label for="authName">Full name</label>
-          <input id="authName" type="text" autocomplete="name" placeholder="e.g. Dua e Zainab" />
+      <div class="chip-row" id="categoryChips" role="toolbar" aria-label="Categories"></div>
+
+      <div class="filter-bar">
+        <div class="filters">
+          <label class="select-wrap"><span class="sr-only">When</span>
+            <select id="whenFilter">
+              <option value="">Any date</option>
+              <option value="today">Today</option>
+              <option value="weekend">This weekend</option>
+              <option value="week">Next 7 days</option>
+              <option value="month">Next 30 days</option>
+            </select>
+          </label>
+          <label class="select-wrap"><span class="sr-only">Price</span>
+            <select id="priceFilter">
+              <option value="">Any price</option>
+              <option value="free">Free</option>
+              <option value="under1000">Under PKR 1,000</option>
+              <option value="under3000">Under PKR 3,000</option>
+            </select>
+          </label>
+          <label class="select-wrap"><span class="sr-only">Sort</span>
+            <select id="sortFilter">
+              <option value="soon">Soonest first</option>
+              <option value="popular">Selling fast</option>
+              <option value="price_low">Price: low to high</option>
+              <option value="price_high">Price: high to low</option>
+              <option value="new">Newly announced</option>
+            </select>
+          </label>
+          <button id="savedToggle" class="btn btn-ghost btn-sm" type="button" aria-pressed="false">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
+            Saved
+          </button>
         </div>
+        <p id="resultCount" class="muted small" aria-live="polite"></p>
+      </div>
 
-        <label for="authEmail">Email</label>
-        <input id="authEmail" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="you@example.com" required />
-
-        <label for="authPassword">Password</label>
-        <input id="authPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters" required />
-
-        <div id="roleField" class="hidden">
-          <label for="authRole">I want to</label>
-          <select id="authRole">
-            <option value="attendee">Buy tickets (Attendee)</option>
-            <option value="organiser">Host events (Organiser — needs admin approval)</option>
-          </select>
-        </div>
-
-        <button id="authSubmit" class="btn-neon" type="submit">Log in</button>
-        <p class="muted small">Passwords are case-sensitive. Forgot yours? Ask the event admin to reset it.</p>
-      </form>
+      <div id="eventGrid" class="event-grid"></div>
+      <div class="center"><button id="loadMoreBtn" class="btn btn-ghost hidden" type="button">Show more events</button></div>
     </section>
 
-    <!-- ============ APP ============ -->
-    <div id="appView" class="hidden">
-      <section class="card neon-border flex-between">
+    <!-- ================= EVENT PAGE ================= -->
+    <section id="view-event" class="view hidden"><div id="eventDetail"></div></section>
+
+    <!-- ================= MY TICKETS ================= -->
+    <section id="view-tickets" class="view hidden" aria-labelledby="ticketsTitle">
+      <div class="page-head">
         <div>
-          <h2 id="welcomeTitle">Welcome</h2>
-          <p class="muted" id="roleHint"></p>
+          <h1 id="ticketsTitle">My tickets</h1>
+          <p class="muted">Your tickets are saved on this device — the QR works even without internet.</p>
         </div>
-        <form class="auth-box" id="profileForm">
-          <input id="userNameInput" type="text" placeholder="Your name" aria-label="Your name" />
-          <button class="btn-cyan" type="submit">Update name</button>
-        </form>
-        <div id="organiserNotice" class="notice hidden"></div>
-        <details class="account-panel">
-          <summary>Account &amp; security</summary>
-          <div class="account-grid">
-            <form id="passwordForm">
-              <h3>Change password</h3>
-              <label for="currentPassword">Current password</label>
-              <input id="currentPassword" type="password" autocomplete="current-password" required />
-              <label for="newPassword">New password (min 8 characters)</label>
-              <input id="newPassword" type="password" autocomplete="new-password" minlength="8" required />
-              <label for="newPassword2">Repeat new password</label>
-              <input id="newPassword2" type="password" autocomplete="new-password" minlength="8" required />
-              <button class="btn-cyan" type="submit">Update password</button>
-            </form>
-            <div id="organiserRequestBox" class="hidden">
-              <h3>Host your own events</h3>
-              <p class="muted">Ask the admin for organiser access to publish events, see sales and scan tickets.</p>
-              <button id="requestOrganiserBtn" class="btn-purple" type="button">Request organiser access</button>
-            </div>
-          </div>
-        </details>
-      </section>
-
-      <nav class="view-tabs" id="viewTabs"></nav>
-
-      <!-- Attendee -->
-      <div id="attendeeView" class="view-section hidden">
-        <div id="offerBanner" class="offer-banner hidden" role="status"></div>
-        <section class="card">
-          <div class="flex-between">
-            <h2>Upcoming Events</h2>
-            <input id="eventSearch" class="search" type="search" placeholder="Search events or venues…" aria-label="Search events" />
-          </div>
-          <div id="eventsContainer" class="grid-cards"><div class="skeleton"></div><div class="skeleton"></div></div>
-        </section>
-
-        <section class="grid-two">
-          <div class="card" id="checkoutCard">
-            <h2>Sandbox Checkout</h2>
-            <p class="muted">Test mode — no real money. <code>4242 4242 4242 4242</code> succeeds, <code>4000 0000 0000 0002</code> is declined.</p>
-            <label for="checkoutSummary">Selected event</label>
-            <input id="checkoutSummary" type="text" readonly placeholder="Click 'Book Ticket' on an event" />
-
-            <label for="ticketQty">Quantity (max 5)</label>
-            <div class="qty-row">
-              <button type="button" class="btn-ghost qty-btn" data-step="-1" aria-label="Fewer">−</button>
-              <input id="ticketQty" type="number" min="1" max="5" value="1" />
-              <button type="button" class="btn-ghost qty-btn" data-step="1" aria-label="More">+</button>
-            </div>
-
-            <label for="cardNumber">Test card number</label>
-            <input id="cardNumber" type="text" inputmode="numeric" value="4242 4242 4242 4242" />
-
-            <p class="order-total">Total: <strong id="orderTotal">PKR 0</strong></p>
-            <button id="payBtn" class="btn-neon" type="button">Pay & Generate Pulse Ticket</button>
-          </div>
-
-          <div class="card">
-            <h2>My Live Pulse Ticket</h2>
-            <label for="myTicketsSelect">Select ticket</label>
-            <select id="myTicketsSelect"></select>
-
-            <div id="ticketCardBox" class="ticket-box">
-              <div class="qr-wrapper">
-                <div id="qrCodeBox"></div>
-              </div>
-              <div class="ticket-meta">
-                <h3 id="tktEventTitle">No ticket yet</h3>
-                <p id="tktTypeOwner" class="muted">Book a ticket to see your live QR</p>
-                <p id="tktExtra" class="small"></p>
-                <p id="tktStatusBadge" class="badge">STATUS: --</p>
-                <p id="tktOffline" class="small offline-note"></p>
-                <p id="qrTimer" class="timer-text"></p>
-                <div class="timer-bar"><span id="qrTimerBar"></span></div>
-              </div>
-            </div>
-
-            <div class="btn-row">
-              <button id="transferBtn" class="btn-neon-alt" type="button">🎁 Send to a friend</button>
-              <button id="calendarBtn" class="btn-ghost" type="button">📅 Add to calendar</button>
-              <button id="directionsBtn" class="btn-ghost" type="button">🧭 Directions</button>
-              <button id="copyTokenBtn" class="btn-cyan" type="button">Copy QR code</button>
-              <button id="printPdfBtn" class="btn-purple" type="button">Print / Save PDF</button>
-              <button id="refundBtn" class="btn-danger" type="button">Request refund</button>
-            </div>
-
-            <form id="reviewForm" class="review-box hidden" novalidate>
-              <h3 id="reviewTitle">Rate this event</h3>
-              <div id="starPicker" class="star-picker" role="group" aria-label="Rating">
-                <button type="button" data-star="1" aria-label="1 star">★</button>
-                <button type="button" data-star="2" aria-label="2 stars">★</button>
-                <button type="button" data-star="3" aria-label="3 stars">★</button>
-                <button type="button" data-star="4" aria-label="4 stars">★</button>
-                <button type="button" data-star="5" aria-label="5 stars">★</button>
-              </div>
-              <input id="reviewComment" type="text" maxlength="400" placeholder="What did you think? (optional)" aria-label="Review comment" />
-              <button class="btn-neon" type="submit">Post verified review</button>
-            </form>
-          </div>
-        </section>
       </div>
-
-      <!-- Organiser -->
-      <div id="organiserView" class="view-section hidden">
-        <section class="card">
-          <div class="flex-between">
-            <h2>Gate Entry Scanner</h2>
-            <span class="pill">Checked in: <strong id="crowdCount">0</strong></span>
+      <div class="tickets-layout">
+        <div>
+          <div id="ticketList" class="ticket-list"></div>
+          <div id="waitlistBox" class="card hidden">
+            <h3>Waitlists</h3>
+            <div id="waitlistList"></div>
           </div>
-          <div class="scanner-row">
-            <input id="scannerInput" type="text" placeholder="Paste live QR code here…" aria-label="QR code" />
-            <button id="verifyScanBtn" class="btn-neon" type="button">Scan & Verify</button>
-            <button id="cameraBtn" class="btn-cyan" type="button">📷 Use camera</button>
+        </div>
+        <aside id="passPanel" class="pass" aria-live="polite">
+          <div class="pass-top">
+            <p class="eyebrow" id="passCategory">Ticket</p>
+            <h2 id="passTitle">No ticket selected</h2>
+            <p class="muted small" id="passMeta"></p>
           </div>
-          <div id="cameraReader" class="camera hidden"></div>
-          <p id="scanResultBox" class="scan-result">Waiting for ticket scan…</p>
-        </section>
-
-        <section class="grid-two">
-          <form class="card" id="createEventForm">
-            <h2>Create New Event</h2>
-            <label for="newEventTitle">Event title</label>
-            <input id="newEventTitle" type="text" placeholder="e.g. Neon Synth Night" required />
-
-            <label for="newEventVenue">Venue</label>
-            <input id="newEventVenue" type="text" placeholder="e.g. Main Auditorium" required />
-
-            <label for="newEventDate">Date & time</label>
-            <input id="newEventDate" type="datetime-local" />
-
-            <label for="newEventDesc">Short description</label>
-            <input id="newEventDesc" type="text" placeholder="What makes it special?" />
-
-            <div class="grid-three">
-              <div>
-                <label for="newTicketType">Ticket type</label>
-                <input id="newTicketType" type="text" value="General" />
-              </div>
-              <div>
-                <label for="newTicketPrice">Price (PKR)</label>
-                <input id="newTicketPrice" type="number" min="0" value="1200" />
-              </div>
-              <div>
-                <label for="newTicketLimit">Seats</label>
-                <input id="newTicketLimit" type="number" min="1" value="50" />
-              </div>
+          <div class="pass-qr">
+            <div id="qrCodeBox" class="qr-box"></div>
+            <div class="qr-status">
+              <span id="passStatus" class="chip">—</span>
+              <span id="qrTimer" class="muted small"></span>
             </div>
-
-            <button class="btn-neon" type="submit">Publish Event</button>
+            <div class="timer-bar"><span id="qrTimerBar"></span></div>
+            <p id="passOffline" class="small accent-text"></p>
+          </div>
+          <dl class="pass-details">
+            <div><dt>Ticket</dt><dd id="passId">—</dd></div>
+            <div><dt>Holder</dt><dd id="passHolder">—</dd></div>
+            <div><dt>Type</dt><dd id="passType">—</dd></div>
+            <div><dt>Price</dt><dd id="passPrice">—</dd></div>
+          </dl>
+          <p id="passNote" class="small muted"></p>
+          <div class="pass-actions">
+            <button id="transferBtn" class="btn btn-secondary btn-sm" type="button">Send to a friend</button>
+            <button id="calendarBtn" class="btn btn-ghost btn-sm" type="button">Add to calendar</button>
+            <button id="directionsBtn" class="btn btn-ghost btn-sm" type="button">Directions</button>
+            <button id="copyTokenBtn" class="btn btn-ghost btn-sm" type="button">Copy code</button>
+            <button id="printBtn" class="btn btn-ghost btn-sm" type="button">Print</button>
+            <button id="refundBtn" class="btn btn-danger-ghost btn-sm" type="button">Refund</button>
+          </div>
+          <form id="reviewForm" class="review-form hidden" novalidate>
+            <h3 id="reviewTitle">How was it?</h3>
+            <div id="starPicker" class="star-picker" role="group" aria-label="Rating">
+              <button type="button" data-star="1" aria-label="1 star">★</button>
+              <button type="button" data-star="2" aria-label="2 stars">★</button>
+              <button type="button" data-star="3" aria-label="3 stars">★</button>
+              <button type="button" data-star="4" aria-label="4 stars">★</button>
+              <button type="button" data-star="5" aria-label="5 stars">★</button>
+            </div>
+            <textarea id="reviewComment" rows="2" maxlength="400" placeholder="Share a few words (optional)" aria-label="Your review"></textarea>
+            <button class="btn btn-primary btn-sm" type="submit">Post verified review</button>
           </form>
+        </aside>
+      </div>
+    </section>
 
-          <div class="card">
-            <h2>Sales Dashboard</h2>
-            <div class="stats-grid">
-              <div class="stat-tile"><span class="muted">Tickets sold</span><h3 id="orgSold">0</h3></div>
-              <div class="stat-tile"><span class="muted">Revenue (PKR)</span><h3 id="orgRevenue">0</h3></div>
-              <div class="stat-tile"><span class="muted">Refunds</span><h3 id="orgRefunds">0</h3></div>
-              <div class="stat-tile"><span class="muted">Checked in</span><h3 id="orgCheckins">0</h3></div>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Event</th><th>Sold</th><th>Revenue</th><th>In</th></tr></thead>
-                <tbody id="orgEventsTable"></tbody>
-              </table>
-            </div>
-          </div>
-        </section>
+    <!-- ================= ANNOUNCE (HOST) ================= -->
+    <section id="view-host" class="view hidden" aria-labelledby="hostTitle">
+      <div class="page-head">
+        <div>
+          <h1 id="hostTitle">Announce</h1>
+          <p class="muted">Publish events in Islamabad or Rawalpindi, track sales and check guests in.</p>
+        </div>
+        <nav class="tabs" aria-label="Announcer sections">
+          <a href="#/host" data-tab="dashboard">Dashboard</a>
+          <a href="#/host/new" data-tab="new">New event</a>
+          <a href="#/host/scan" data-tab="scan">Gate scanner</a>
+        </nav>
       </div>
 
-      <!-- Admin -->
-      <div id="adminView" class="view-section hidden">
-        <section class="card">
-          <h2>Admin Control & Fraud Logs</h2>
-          <div class="stats-grid four">
-            <div class="stat-tile"><span class="muted">Users</span><h3 id="admUsers">0</h3></div>
-            <div class="stat-tile"><span class="muted">Events</span><h3 id="admEvents">0</h3></div>
-            <div class="stat-tile"><span class="muted">Active tickets</span><h3 id="admTickets">0</h3></div>
-            <div class="stat-tile"><span class="muted">Blocked scans</span><h3 id="admFraud">0</h3></div>
-          </div>
-        </section>
+      <div id="hostGate" class="card empty-state hidden">
+        <h2>Announce your event to the twin cities</h2>
+        <p class="muted">Switch your account to an announcer account to publish events, sell tickets and scan guests at the door. It's free.</p>
+        <button id="becomeHostBtn" class="btn btn-primary" type="button">Become an announcer</button>
+      </div>
 
-        <section class="card">
-          <div class="flex-between">
-            <h2>Users <span id="pendingBadge" class="hot hidden"></span></h2>
-            <input id="userSearch" class="search" type="search" placeholder="Search name or email…" aria-label="Search users" />
+      <div id="hostDashboard" class="host-panel hidden">
+        <div class="stats">
+          <div class="stat"><span>Tickets sold</span><strong id="stSold">0</strong></div>
+          <div class="stat"><span>Revenue</span><strong id="stRevenue">PKR 0</strong></div>
+          <div class="stat"><span>Checked in</span><strong id="stCheckins">0</strong></div>
+          <div class="stat"><span>Refunds</span><strong id="stRefunds">0</strong></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h2>Your events</h2>
+            <a class="btn btn-primary btn-sm" href="#/host/new">New event</a>
           </div>
-          <p class="muted">Approve organiser requests or change anyone's role. Changes apply immediately.</p>
           <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>User</th><th>Tickets</th><th>Role</th><th></th></tr></thead>
-              <tbody id="usersTable"></tbody>
+            <table class="table">
+              <thead><tr><th>Event</th><th>Sales</th><th>Revenue</th><th>Checked in</th><th class="right">Actions</th></tr></thead>
+              <tbody id="hostEvents"></tbody>
             </table>
           </div>
-        </section>
-
-        <section class="card">
-          <h2>Fraud &amp; Security Log</h2>
-          <div id="adminLogsList" class="logs-box"></div>
-        </section>
+        </div>
       </div>
-    </div>
+
+      <div id="hostForm" class="host-panel hidden">
+        <div class="form-layout">
+          <form id="eventForm" class="card form" novalidate>
+            <h2 id="eventFormTitle">New event</h2>
+            <div class="field">
+              <label for="fTitle">Event name</label>
+              <input id="fTitle" type="text" maxlength="120" placeholder="e.g. Sufi Night at Lok Virsa" required />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="fCategory">Category</label>
+                <select id="fCategory"></select>
+              </div>
+              <div class="field">
+                <span class="label">City</span>
+                <div class="segmented full" role="radiogroup" aria-label="City" id="fCity">
+                  <button type="button" data-city="Islamabad" role="radio">Islamabad</button>
+                  <button type="button" data-city="Rawalpindi" role="radio">Rawalpindi</button>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="fArea">Area / sector</label>
+                <input id="fArea" type="text" list="areaList" maxlength="80" placeholder="e.g. F-7 Markaz" />
+                <datalist id="areaList"></datalist>
+              </div>
+              <div class="field">
+                <label for="fVenue">Venue</label>
+                <input id="fVenue" type="text" maxlength="120" placeholder="e.g. Lok Virsa Open Air Theatre" required />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="fStart">Starts</label>
+                <input id="fStart" type="datetime-local" required />
+              </div>
+              <div class="field">
+                <label for="fEnd">Ends <span class="muted">(optional)</span></label>
+                <input id="fEnd" type="datetime-local" />
+              </div>
+            </div>
+            <div class="field-row three">
+              <div class="field">
+                <label for="fType">Ticket name</label>
+                <input id="fType" type="text" maxlength="40" value="General" />
+              </div>
+              <div class="field">
+                <label for="fPrice">Price (PKR)</label>
+                <input id="fPrice" type="number" min="0" step="50" value="1000" inputmode="numeric" />
+                <small class="hint">Use 0 for a free event</small>
+              </div>
+              <div class="field">
+                <label for="fLimit">Seats</label>
+                <input id="fLimit" type="number" min="1" value="100" inputmode="numeric" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="fDesc">About the event</label>
+              <textarea id="fDesc" rows="4" maxlength="2000" placeholder="What will people experience? Who is it for? Anything to bring?"></textarea>
+            </div>
+            <div class="form-actions">
+              <a class="btn btn-ghost" href="#/host">Cancel</a>
+              <button id="eventSubmit" class="btn btn-primary" type="submit">Publish event</button>
+            </div>
+          </form>
+          <div class="preview">
+            <p class="eyebrow">Live preview</p>
+            <div id="eventPreview"></div>
+            <p class="muted small">This is how your event appears on the Explore page.</p>
+          </div>
+        </div>
+      </div>
+
+      <div id="hostScan" class="host-panel hidden">
+        <div class="card scan-card">
+          <div class="card-head">
+            <h2>Gate scanner</h2>
+            <span class="chip chip-success">Checked in: <strong id="crowdCount">0</strong></span>
+          </div>
+          <div class="scan-row">
+            <input id="scannerInput" type="text" placeholder="Paste or type the code from a ticket" aria-label="Ticket code" autocomplete="off" />
+            <button id="verifyScanBtn" class="btn btn-primary" type="button">Verify</button>
+            <button id="cameraBtn" class="btn btn-secondary" type="button">Use camera</button>
+          </div>
+          <div id="cameraReader" class="camera hidden"></div>
+          <div id="scanResult" class="scan-result" aria-live="assertive">Ready to scan.</div>
+          <ul id="scanLog" class="scan-log"></ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= ADMIN ================= -->
+    <section id="view-admin" class="view hidden" aria-labelledby="adminTitle">
+      <div class="page-head"><div><h1 id="adminTitle">Admin</h1><p class="muted">Platform overview, people and security.</p></div></div>
+      <div class="stats">
+        <div class="stat"><span>Users</span><strong id="admUsers">0</strong></div>
+        <div class="stat"><span>Events</span><strong id="admEvents">0</strong></div>
+        <div class="stat"><span>Active tickets</span><strong id="admTickets">0</strong></div>
+        <div class="stat"><span>Blocked scans</span><strong id="admFraud">0</strong></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>People <span id="pendingBadge" class="chip chip-warn hidden"></span></h2>
+          <input id="userSearch" class="input-sm" type="search" placeholder="Search name or email" aria-label="Search users" />
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead><tr><th>Person</th><th>Tickets</th><th>Role</th><th class="right">Actions</th></tr></thead>
+            <tbody id="usersTable"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Security log</h2></div>
+        <div id="adminLogsList" class="log-list"></div>
+      </div>
+    </section>
+
+    <!-- ================= ACCOUNT ================= -->
+    <section id="view-account" class="view hidden" aria-labelledby="accountTitle">
+      <div class="page-head"><div><h1 id="accountTitle">Account</h1><p class="muted" id="accountSub"></p></div>
+        <button id="logoutBtn" class="btn btn-ghost" type="button">Log out</button>
+      </div>
+      <div id="organiserNotice" class="banner banner-info hidden"></div>
+      <div class="account-grid">
+        <form id="profileForm" class="card form">
+          <h2>Profile</h2>
+          <div class="field"><label for="userNameInput">Name</label><input id="userNameInput" type="text" maxlength="80" /></div>
+          <div class="field"><label for="userEmail">Email</label><input id="userEmail" type="email" disabled /></div>
+          <button class="btn btn-primary" type="submit">Save</button>
+        </form>
+        <form id="passwordForm" class="card form">
+          <h2>Password</h2>
+          <div class="field"><label for="currentPassword">Current password</label><input id="currentPassword" type="password" autocomplete="current-password" required /></div>
+          <div class="field"><label for="newPassword">New password</label><input id="newPassword" type="password" autocomplete="new-password" minlength="8" required /></div>
+          <div class="field"><label for="newPassword2">Repeat new password</label><input id="newPassword2" type="password" autocomplete="new-password" minlength="8" required /></div>
+          <button class="btn btn-primary" type="submit">Update password</button>
+        </form>
+        <div id="organiserRequestBox" class="card hidden">
+          <h2>Announce events</h2>
+          <p class="muted">Publish your own events in Islamabad or Rawalpindi and sell tickets here.</p>
+          <button id="requestOrganiserBtn" class="btn btn-secondary" type="button">Become an announcer</button>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <div id="toastHost" class="toast-host" aria-live="polite"></div>
+  <footer class="footer">
+    <p>PulsePass · Events in Islamabad &amp; Rawalpindi · Sandbox payments (no real money)</p>
+  </footer>
 
-  <dialog id="reviewsDialog" class="dialog">
-    <div class="flex-between">
+  <!-- mobile bottom navigation -->
+  <nav class="bottom-nav" aria-label="Main">
+    <a href="#/" data-nav="explore"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span>Explore</span></a>
+    <a href="#/tickets" data-nav="tickets"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a2 2 0 0 0 0 6v3a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-3a2 2 0 0 0 0-6V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1z"/><path d="M14 5v14" stroke-dasharray="2 2"/></svg><span>Tickets</span></a>
+    <a href="#/host" data-nav="host"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l15-6v14L3 13z"/><path d="M7 13v5a2 2 0 0 0 4 0v-3.5"/></svg><span>Announce</span></a>
+    <a href="#/account" data-nav="account"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Account</span></a>
+  </nav>
+
+  <!-- sign in / create account -->
+  <dialog id="authDialog" class="dialog" aria-labelledby="authHeading">
+    <form id="authForm" class="form" novalidate>
+      <div class="dialog-head">
+        <h2 id="authHeading">Welcome back</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </div>
+      <p id="authReason" class="muted small hidden"></p>
+      <div class="segmented full" role="tablist">
+        <button type="button" class="tab" data-tab="login" role="tab">Sign in</button>
+        <button type="button" class="tab" data-tab="register" role="tab">Create account</button>
+      </div>
+      <div id="nameField" class="field hidden">
+        <label for="authName">Full name</label>
+        <input id="authName" type="text" autocomplete="name" placeholder="e.g. Ayesha Khan" />
+      </div>
+      <div class="field">
+        <label for="authEmail">Email</label>
+        <input id="authEmail" type="email" autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="you@example.com" required />
+      </div>
+      <div class="field">
+        <label for="authPassword">Password</label>
+        <input id="authPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters" required />
+      </div>
+      <fieldset id="roleField" class="role-choice hidden">
+        <legend class="label">I want to</legend>
+        <label class="role-card"><input type="radio" name="authRole" value="attendee" checked /><span><strong>Attend events</strong><small>Discover and book tickets</small></span></label>
+        <label class="role-card"><input type="radio" name="authRole" value="organiser" /><span><strong>Announce events</strong><small>Publish events and sell tickets</small></span></label>
+      </fieldset>
+      <button id="authSubmit" class="btn btn-primary btn-block" type="submit">Sign in</button>
+      <p class="muted small center">Passwords are case-sensitive. Forgot yours? Ask the site admin to reset it.</p>
+    </form>
+  </dialog>
+
+  <dialog id="reviewsDialog" class="dialog" aria-labelledby="reviewsTitle">
+    <div class="dialog-head">
       <h2 id="reviewsTitle">Reviews</h2>
-      <button id="closeReviews" class="btn-ghost" type="button" aria-label="Close">✕</button>
+      <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
     </div>
-    <p class="muted small">Only people whose ticket was scanned at the gate can review — no fake ratings.</p>
+    <p class="muted small">Only guests whose ticket was scanned at the door can review.</p>
     <div id="reviewsList"></div>
   </dialog>
+
+  <div id="toastHost" class="toast-host" aria-live="polite"></div>
 
   <script src="app.js" defer></script>
 </body>

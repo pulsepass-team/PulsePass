@@ -8,6 +8,7 @@ else delete process.env.DATABASE_URL;
 process.env.ADMIN_EMAIL = " Admin@PulsePass.local ";
 process.env.ADMIN_PASSWORD = " admin12345\n";
 const test = require("node:test");
+const FUTURE = new Date(Date.now() + 5 * 86400000).toISOString();
 const assert = require("node:assert");
 const app = require("../src/app");
 
@@ -32,6 +33,7 @@ async function call(path, { method = "GET", body, token } = {}) {
 }
 
 test("full ticket lifecycle", async () => {
+  process.env.ORGANISER_APPROVAL = "true"; // this test checks the approval flow
   const reg = await call("/auth/register", { method: "POST", body: { name: "Dua", email: "dua@test.com", password: "secret1" } });
   assert.equal(reg.status, 201);
   const user = reg.data.token;
@@ -44,7 +46,7 @@ test("full ticket lifecycle", async () => {
   // organiser sign-up needs approval
   assert.equal(orgReg.data.user.role, "attendee");
   assert.equal(orgReg.data.user.organiserRequested, true);
-  assert.equal((await call("/events", { method: "POST", token: org, body: { title: "x", venue: "y", price: 1, limit: 1 } })).status, 403);
+  assert.equal((await call("/events", { method: "POST", token: org, body: { city: "Islamabad", startsAt: FUTURE, title: "x", venue: "y", price: 1, limit: 1 } })).status, 403);
   assert.equal((await call("/admin/users", { token: org })).status, 403);
   const pending = (await call("/admin/users", { token: admin })).data.users[0];
   assert.equal(pending.email, "org@test.com");
@@ -55,8 +57,8 @@ test("full ticket lifecycle", async () => {
   assert.equal((await call(`/admin/users/${meAdmin.id}`, { method: "PATCH", token: admin, body: { role: "attendee" } })).status, 400);
 
   // attendee cannot create events
-  assert.equal((await call("/events", { method: "POST", token: user, body: { title: "x", venue: "y", price: 1, limit: 1 } })).status, 403);
-  const created = await call("/events", { method: "POST", token: org, body: { title: "<b>Tiny</b>", venue: "Room", price: 500, limit: 2 } });
+  assert.equal((await call("/events", { method: "POST", token: user, body: { city: "Islamabad", startsAt: FUTURE, title: "x", venue: "y", price: 1, limit: 1 } })).status, 403);
+  const created = await call("/events", { method: "POST", token: org, body: { city: "Islamabad", startsAt: FUTURE, title: "<b>Tiny</b>", venue: "Room", price: 500, limit: 2 } });
   assert.equal(created.status, 201);
   const evId = created.data.id;
 
@@ -102,9 +104,10 @@ test("full ticket lifecycle", async () => {
 });
 
 test("concurrent purchases never oversell", async () => {
+  delete process.env.ORGANISER_APPROVAL;
   const u = (await call("/auth/register", { method: "POST", body: { name: "R", email: "race@test.com", password: "secret1" } })).data.token;
   const org = (await call("/auth/login", { method: "POST", body: { email: "org@test.com", password: "secret1" } })).data.token;
-  const evId = (await call("/events", { method: "POST", token: org, body: { title: "Race", venue: "V", price: 1, limit: 3 } })).data.id;
+  const evId = (await call("/events", { method: "POST", token: org, body: { city: "Islamabad", startsAt: FUTURE, title: "Race", venue: "V", price: 1, limit: 3 } })).data.id;
   const results = await Promise.all(
     Array.from({ length: 10 }, () => call("/orders", { method: "POST", token: u, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } }))
   );
@@ -174,7 +177,7 @@ function offlineCode(ticketId, key, slotOffset = 0) {
 test("offline QR, transfer, waitlist and verified reviews", async () => {
   const admin = await adminToken();
   const future = new Date(Date.now() + 86400000).toISOString();
-  const evId = (await call("/events", { method: "POST", token: admin, body: { title: "Tiny Gig", venue: "Room 1", price: 300, limit: 1, startsAt: future } })).data.id;
+  const evId = (await call("/events", { method: "POST", token: admin, body: { city: "Islamabad", title: "Tiny Gig", venue: "Room 1", price: 300, limit: 1, startsAt: future } })).data.id;
   const ana = await newUser("Ana Buyer", "ana@test.com");
   const bo = await newUser("Bo Friend", "bo@test.com");
   const cy = await newUser("Cy Waiter", "cy@test.com");
@@ -237,6 +240,73 @@ test("offline QR, transfer, waitlist and verified reviews", async () => {
 
   // a code two slots away is expired; past events can't be bought
   assert.match((await call("/scan", { method: "POST", token: admin, body: { token: offlineCode(cyTk, cyKey, -3) } })).data.reason, /expired/);
-  const past = (await call("/events", { method: "POST", token: admin, body: { title: "Old", venue: "V", price: 1, limit: 5, startsAt: new Date(Date.now() - 3600000).toISOString() } })).data.id;
+  const past = (await call("/events", { method: "POST", token: admin, body: { title: "Old", venue: "V", city: "Rawalpindi", price: 1, limit: 5, startsAt: FUTURE } })).data.id;
+  assert.equal((await call(`/events/${past}`, { method: "PATCH", token: admin, body: { startsAt: new Date(Date.now() - 3600000).toISOString() } })).status, 200);
   assert.match((await call("/orders", { method: "POST", token: ana, body: { eventId: past, qty: 1, cardNumber: "4242424242424242" } })).data.error, /already started/);
+});
+
+test("twin-city marketplace: browse, filters, paging, edit, cancel, CSV, free events", async () => {
+  delete process.env.ORGANISER_APPROVAL;
+  const host = await call("/auth/register", { method: "POST", body: { name: "Hina Host", email: "host@test.com", password: "secret123", role: "organiser" } });
+  assert.equal(host.data.user.role, "organiser", "announcers can post straight away");
+  const h = host.data.token;
+  const other = (await call("/auth/register", { method: "POST", body: { name: "Omar Other", email: "other-host@test.com", password: "secret123", role: "organiser" } })).data.token;
+  const fan = await newUser("Fatima Fan", "fan@test.com");
+
+  // only Islamabad / Rawalpindi
+  const lahore = await call("/events", { method: "POST", token: h, body: { title: "X", venue: "V", city: "Lahore", price: 0, limit: 5, startsAt: FUTURE } });
+  assert.equal(lahore.status, 400);
+  assert.match(lahore.data.error, /Islamabad or Rawalpindi/);
+
+  const mk = (title, city, category, price, days) =>
+    call("/events", { method: "POST", token: h, body: { title, venue: "Hall", area: "F-6", city, category, price, limit: 10, startsAt: new Date(Date.now() + days * 86400000).toISOString() } });
+  const free = (await mk("Free Poetry Night", "Rawalpindi", "Arts", 0, 2)).data.id;
+  for (let i = 0; i < 5; i++) await mk(`Isb Tech Meetup ${i}`, "Islamabad", "Tech", 500 + i, 3 + i);
+
+  // filters + paging
+  const pg1 = (await call("/events?city=Islamabad&category=Tech&limit=2&page=1")).data;
+  assert.deepEqual([pg1.events.length, pg1.total >= 5, pg1.hasMore], [2, true, true]);
+  assert.ok(pg1.events.every((e) => e.city === "Islamabad" && e.category === "Tech"));
+  const freeList = (await call("/events?price=free&city=Rawalpindi")).data.events;
+  assert.ok(freeList.some((e) => e.id === free) && freeList.every((e) => e.price === 0));
+  assert.ok((await call("/events?q=poetry")).data.events.some((e) => e.id === free));
+  const cheapFirst = (await call("/events?q=Isb%20Tech&sort=price_high")).data.events.map((e) => e.price);
+  assert.deepEqual(cheapFirst, [...cheapFirst].sort((a, b) => b - a));
+  const meta = (await call("/meta")).data;
+  assert.deepEqual(meta.cities, ["Islamabad", "Rawalpindi"]);
+  const byIds = (await call(`/events?ids=${free}`)).data.events;
+  assert.deepEqual(byIds.map((e) => e.id), [free]);
+
+  // event page
+  const detail = (await call(`/events/${free}`)).data.event;
+  assert.deepEqual([detail.organiserName, detail.city, detail.category, detail.seatsLeft], ["Hina Host", "Rawalpindi", "Arts", 10]);
+  assert.equal((await call("/events/999999")).status, 404);
+
+  // free event: no card needed
+  const freeOrder = await call("/orders", { method: "POST", token: fan, body: { eventId: free, qty: 2 } });
+  assert.equal(freeOrder.status, 201);
+  assert.equal(freeOrder.data.total, 0);
+
+  // edit: owner yes, others no; seats can't drop below sold
+  assert.equal((await call(`/events/${free}`, { method: "PATCH", token: other, body: { title: "Hacked" } })).status, 403);
+  assert.equal((await call(`/events/${free}`, { method: "PATCH", token: h, body: { limit: 1 } })).status, 400);
+  assert.equal((await call(`/events/${free}`, { method: "PATCH", token: h, body: { title: "Free Poetry & Music Night", limit: 20 } })).status, 200);
+  assert.equal((await call(`/events/${free}`)).data.event.title, "Free Poetry & Music Night");
+
+  // attendee CSV
+  const csvRes = await fetch(`${base}/events/${free}/attendees.csv`, { headers: { Authorization: `Bearer ${h}` } });
+  const csv = await csvRes.text();
+  assert.equal(csvRes.status, 200);
+  assert.match(csv, /Fatima Fan/);
+  assert.equal(csv.split("\n").length, 3);
+  assert.equal((await fetch(`${base}/events/${free}/attendees.csv`, { headers: { Authorization: `Bearer ${other}` } })).status, 403);
+
+  // cancel: everyone refunded, event hidden, can't buy
+  const cancel = await call(`/events/${free}/cancel`, { method: "POST", token: h });
+  assert.deepEqual(cancel.data.refunded, { count: 2, amount: 0 });
+  assert.ok((await call("/tickets/mine", { token: fan })).data.tickets.filter((t) => t.eventId === free).every((t) => t.status === "refunded" && t.eventStatus === "cancelled"));
+  assert.ok(!(await call("/events?q=poetry")).data.events.length);
+  assert.equal((await call("/orders", { method: "POST", token: fan, body: { eventId: free, qty: 1 } })).status, 400);
+  const stats = (await call("/stats/organiser", { token: h })).data;
+  assert.equal(stats.events.find((e) => e.id === free).status, "cancelled");
 });
