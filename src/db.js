@@ -9,6 +9,36 @@ const SCHEMA = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8");
 let backend = null; // { query(text, params) -> {rows}, tx(fn) }
 let readyPromise = null;
 
+// "host=aws-0-....pooler.supabase.com port=6543 dbname=postgres user=postgres.abc password=..."
+// (libpq style, or Supabase's "View parameters" list pasted as lines "host: ...").
+function parseKeyValues(s) {
+  const v = {};
+  const re = /([a-z_]+)\s*[=:]\s*("([^"]*)"|'([^']*)'|[^\s;,]+)/gi;
+  let match;
+  while ((match = re.exec(s))) {
+    v[match[1].toLowerCase()] = match[3] ?? match[4] ?? match[2];
+  }
+  const password = v.password || v.pass || v.pwd || "";
+  if (!v.host || !(v.user || v.username)) {
+    const err = new Error("DATABASE_URL contains connection settings but is missing the host or user");
+    err.code = "BAD_DATABASE_URL";
+    throw err;
+  }
+  if (!password) {
+    const err = new Error("DATABASE_URL contains connection settings (host, user…) but no password");
+    err.code = "BAD_DATABASE_URL";
+    throw err;
+  }
+  return {
+    user: v.user || v.username,
+    password,
+    host: v.host,
+    port: Number(v.port) || 5432,
+    database: v.dbname || v.database || v.db || "postgres",
+    params: new URLSearchParams(),
+  };
+}
+
 // Hosted databases (Supabase, Neon, ...) need SSL. Supabase signs its certificates with its own CA,
 // which Node does not know, so strict checking would fail with "self-signed certificate in certificate chain".
 // We keep the connection encrypted and skip the CA check. Local databases (VPS / your PC) use no SSL.
@@ -25,6 +55,7 @@ function parseDbUrl(raw) {
   const found = s.search(/postgres(?:ql)?:\/\//i);
   if (found > 0) s = s.slice(found).replace(/["'`]\s*$/, "").trim();
   const m = s.match(/^(postgres(?:ql)?):\/\/(.*)$/is);
+  if (!m && /(^|[\s;,])host\s*[=:]/i.test(s)) return parseKeyValues(s);
   if (!m) {
     // Say what kind of value it is, without ever showing it.
     let kind = "something that is not a database link";
@@ -69,6 +100,36 @@ function parseDbUrl(raw) {
     port: hm[2] ? Number(hm[2]) : 5432,
     database: dec(hm[3] || "") || "postgres",
     params,
+  };
+}
+
+// "host=aws-0-....pooler.supabase.com port=6543 dbname=postgres user=postgres.abc password=..."
+// (libpq style, or Supabase's "View parameters" list pasted as lines "host: ...").
+function parseKeyValues(s) {
+  const v = {};
+  const re = /([a-z_]+)\s*[=:]\s*("([^"]*)"|'([^']*)'|[^\s;,]+)/gi;
+  let match;
+  while ((match = re.exec(s))) {
+    v[match[1].toLowerCase()] = match[3] ?? match[4] ?? match[2];
+  }
+  const password = v.password || v.pass || v.pwd || "";
+  if (!v.host || !(v.user || v.username)) {
+    const err = new Error("DATABASE_URL contains connection settings but is missing the host or user");
+    err.code = "BAD_DATABASE_URL";
+    throw err;
+  }
+  if (!password) {
+    const err = new Error("DATABASE_URL contains connection settings (host, user…) but no password");
+    err.code = "BAD_DATABASE_URL";
+    throw err;
+  }
+  return {
+    user: v.user || v.username,
+    password,
+    host: v.host,
+    port: Number(v.port) || 5432,
+    database: v.dbname || v.database || v.db || "postgres",
+    params: new URLSearchParams(),
   };
 }
 
