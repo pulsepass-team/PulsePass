@@ -50,6 +50,16 @@ pulsepass/
 - **Login protection:** 5 wrong passwords lock that account for 15 minutes (30 per IP). Lockouts appear in the admin's security log
 - **Password help:** Show/Hide button, Caps Lock warning, no auto-capitalising on phones, spaces at the start/end ignored, a "tries left" counter, and admin **Unlock** / **Reset password** buttons
 
+### Innovation features
+| Feature | What it does | Why it matters |
+|---|---|---|
+| **Offline rotating QR** | The phone gets a secret key per ticket once, then makes a new QR every 30 s by itself (HMAC-SHA256, the same idea as 2-factor apps). Works with **no internet** at the gate | Gates are often crowded with no signal. Screenshots still expire, and fakes still fail |
+| **Installable app (PWA)** | "⬇ Install app" button / *Add to Home screen*. Opens offline, with tickets and events saved on the device | Feels like a native app, without an app store |
+| **Secure ticket transfer** | "🎁 Send to a friend" by email. A new key is issued, so the old owner's QR (even screenshots or offline copies) stops working immediately. Max 2 transfers, face value only | Stops scalping and duplicate tickets |
+| **Smart waitlist** | Sold-out events have "Join waitlist". When someone refunds, the seat is **held for the next person for 30 min**, with a live countdown banner and a "Claim it now" button | Fair: no refreshing the page to grab freed seats |
+| **Verified reviews** | Only people whose ticket was **scanned at the gate** can rate an event (★ 1–5 + comment) | Ratings can't be faked |
+| **Calendar, directions, countdown** | `.ics` calendar file with a 2-hour reminder, Google Maps directions, "Starts in 3 days" / "Happening now" | Fewer no-shows |
+
 ---
 
 ## Step 1 — Run it on your computer
@@ -223,9 +233,13 @@ Update later with: `git pull && npm ci --omit=dev && pm2 restart pulsepass`.
 | POST | `/api/events` | organiser, admin | create an event |
 | POST | `/api/orders` | logged in | `{eventId, qty, cardNumber}` sandbox purchase |
 | GET | `/api/tickets/mine` | logged in | my tickets |
-| GET | `/api/tickets/:id/qr` | ticket owner | current signed 30 s QR code |
+| GET | `/api/tickets/:id/qr` | ticket owner | the ticket's QR key (for offline codes) and a ready-made code |
 | POST | `/api/tickets/:id/refund` | ticket owner | refund an unused ticket |
 | POST | `/api/scan` | organiser, admin | `{token}` → verify and check in |
+| POST | `/api/tickets/:id/transfer` | ticket owner | `{email}` send to another account |
+| POST / DELETE | `/api/events/:id/waitlist` | logged in | join / leave the waitlist of a sold-out event |
+| GET | `/api/waitlist/mine` | logged in | my waitlist places and held seats |
+| GET / POST | `/api/events/:id/reviews` | anyone / checked-in attendee | read / write verified reviews |
 | GET | `/api/stats/organiser` | organiser, admin | sales dashboard |
 | GET | `/api/admin/overview` | admin | totals and fraud log |
 | GET | `/api/admin/users?q=` | admin | list and search users |

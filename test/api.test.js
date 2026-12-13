@@ -154,3 +154,89 @@ test("password typing mistakes and admin recovery", async () => {
   assert.equal((await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "Fresh2026!" } })).status, 200);
   assert.equal((await call(`/admin/users/${u.id}/reset-password`, { method: "POST", token: u.id && (await call("/auth/login", { method: "POST", body: { email: "case@test.com", password: "Fresh2026!" } })).data.token, body: { newPassword: "Hacker2026" } })).status, 403);
 });
+
+// ---------- v3 features ----------
+const crypto = require("crypto");
+async function newUser(name, email) {
+  const r = await call("/auth/register", { method: "POST", body: { name, email, password: "secret123" } });
+  return r.data.token;
+}
+async function adminToken() {
+  return (await call("/auth/login", { method: "POST", body: { email: "admin@pulsepass.local", password: "admin12345" } })).data.token;
+}
+// Makes a code exactly like the phone does offline: HMAC(key, "ID|SLOT") -> base64url, 22 chars.
+function offlineCode(ticketId, key, slotOffset = 0) {
+  const slot = Math.floor(Date.now() / 1000 / 30) + slotOffset;
+  const sig = crypto.createHmac("sha256", Buffer.from(key, "base64url")).update(`${ticketId}|${slot}`).digest("base64url").slice(0, 22);
+  return `${ticketId}.${slot}.${sig}`;
+}
+
+test("offline QR, transfer, waitlist and verified reviews", async () => {
+  const admin = await adminToken();
+  const future = new Date(Date.now() + 86400000).toISOString();
+  const evId = (await call("/events", { method: "POST", token: admin, body: { title: "Tiny Gig", venue: "Room 1", price: 300, limit: 1, startsAt: future } })).data.id;
+  const ana = await newUser("Ana Buyer", "ana@test.com");
+  const bo = await newUser("Bo Friend", "bo@test.com");
+  const cy = await newUser("Cy Waiter", "cy@test.com");
+  const dee = await newUser("Dee Waiter", "dee@test.com");
+
+  // Ana buys the only seat
+  const tk = (await call("/orders", { method: "POST", token: ana, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } })).data.tickets[0].id;
+
+  // offline code from the key is accepted (also with one slot of clock difference)
+  const q1 = (await call(`/tickets/${tk}/qr`, { token: ana })).data;
+  assert.ok(q1.key && q1.serverTime);
+  const anaOldCode = offlineCode(tk, q1.key);
+
+  // sold out: can't book, can join waitlist (Cy first, then Dee)
+  assert.equal((await call("/orders", { method: "POST", token: cy, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } })).status, 409);
+  assert.equal((await call(`/events/${evId}/waitlist`, { method: "POST", token: cy })).status, 201);
+  assert.equal((await call(`/events/${evId}/waitlist`, { method: "POST", token: dee })).status, 201);
+  const cyW = (await call("/waitlist/mine", { token: cy })).data.waitlist[0];
+  const deeW = (await call("/waitlist/mine", { token: dee })).data.waitlist[0];
+  assert.deepEqual([cyW.status, cyW.position, deeW.position], ["waiting", 1, 2]);
+
+  // transfer Ana -> Bo; Ana's old code is now rejected with a clear reason
+  assert.equal((await call(`/tickets/${tk}/transfer`, { method: "POST", token: ana, body: { email: "nobody@test.com" } })).status, 404);
+  const tr = await call(`/tickets/${tk}/transfer`, { method: "POST", token: ana, body: { email: "BO@test.com" } });
+  assert.equal(tr.status, 200);
+  assert.equal((await call("/tickets/mine", { token: ana })).data.tickets.length, 0);
+  const boTickets = (await call("/tickets/mine", { token: bo })).data.tickets;
+  assert.equal(boTickets[0].transferredFrom, "Ana Buyer");
+  const oldScan = (await call("/scan", { method: "POST", token: admin, body: { token: anaOldCode } })).data;
+  assert.equal(oldScan.ok, false);
+  assert.match(oldScan.reason, /transferred/);
+
+  // Bo refunds -> the seat is held for Cy (first in line), not for Dee or the public
+  const boTk = boTickets[0].id;
+  assert.equal((await call(`/tickets/${boTk}/refund`, { method: "POST", token: bo })).status, 200);
+  const cyNow = (await call("/waitlist/mine", { token: cy })).data.waitlist[0];
+  assert.equal(cyNow.status, "offered");
+  assert.ok(new Date(cyNow.expiresAt) > new Date());
+  const ev = (await call("/events")).data.events.find((e) => e.id === evId);
+  assert.deepEqual([ev.seatsLeft, ev.held, ev.waiting], [0, 1, 1]);
+  assert.equal((await call("/orders", { method: "POST", token: dee, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } })).status, 409);
+  const cyBuy = await call("/orders", { method: "POST", token: cy, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } });
+  assert.equal(cyBuy.status, 201);
+  assert.equal((await call("/waitlist/mine", { token: cy })).data.waitlist.length, 0);
+
+  // Cy's offline code works at the gate (current and next slot), then reviews unlock
+  const cyTk = cyBuy.data.tickets[0].id;
+  const cyKey = (await call(`/tickets/${cyTk}/qr`, { token: cy })).data.key;
+  assert.equal((await call(`/events/${evId}/reviews`, { method: "POST", token: cy, body: { rating: 5 } })).status, 403);
+  const scan = (await call("/scan", { method: "POST", token: admin, body: { token: offlineCode(cyTk, cyKey, 1) } })).data;
+  assert.equal(scan.ok, true, scan.reason);
+  assert.equal((await call(`/events/${evId}/reviews`, { method: "POST", token: cy, body: { rating: 9 } })).status, 400);
+  assert.equal((await call(`/events/${evId}/reviews`, { method: "POST", token: cy, body: { rating: 4, comment: "Great <b>sound</b>!" } })).status, 201);
+  assert.equal((await call(`/events/${evId}/reviews`, { method: "POST", token: dee, body: { rating: 1 } })).status, 403);
+  const reviews = (await call(`/events/${evId}/reviews`)).data.reviews;
+  assert.deepEqual([reviews.length, reviews[0].name, reviews[0].rating], [1, "Cy", 4]);
+  const ev2 = (await call("/events")).data.events.find((e) => e.id === evId);
+  assert.deepEqual([ev2.rating, ev2.reviewCount], [4, 1]);
+  assert.equal((await call("/tickets/mine", { token: cy })).data.tickets[0].reviewed, true);
+
+  // a code two slots away is expired; past events can't be bought
+  assert.match((await call("/scan", { method: "POST", token: admin, body: { token: offlineCode(cyTk, cyKey, -3) } })).data.reason, /expired/);
+  const past = (await call("/events", { method: "POST", token: admin, body: { title: "Old", venue: "V", price: 1, limit: 5, startsAt: new Date(Date.now() - 3600000).toISOString() } })).data.id;
+  assert.match((await call("/orders", { method: "POST", token: ana, body: { eventId: past, qty: 1, cardNumber: "4242424242424242" } })).data.error, /already started/);
+});

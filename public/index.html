@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#000000" />
+  <meta name="description" content="PulsePass — event tickets with live rotating QR codes that work offline." />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="PulsePass" />
   <title>PulsePass — Neon Event Ticketing</title>
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
@@ -16,6 +22,8 @@
       <h1>PulsePass</h1>
     </div>
     <div class="nav-controls">
+      <span id="offlinePill" class="pill offline-pill hidden">📴 Offline</span>
+      <button id="installBtn" class="btn-cyan nav-btn hidden" type="button">⬇ Install app</button>
       <span id="navUser" class="muted"></span>
       <button id="logoutBtn" class="btn-ghost hidden" type="button">Log out</button>
     </div>
@@ -94,6 +102,7 @@
 
       <!-- Attendee -->
       <div id="attendeeView" class="view-section hidden">
+        <div id="offerBanner" class="offer-banner hidden" role="status"></div>
         <section class="card">
           <div class="flex-between">
             <h2>Upcoming Events</h2>
@@ -135,17 +144,35 @@
               <div class="ticket-meta">
                 <h3 id="tktEventTitle">No ticket yet</h3>
                 <p id="tktTypeOwner" class="muted">Book a ticket to see your live QR</p>
+                <p id="tktExtra" class="small"></p>
                 <p id="tktStatusBadge" class="badge">STATUS: --</p>
+                <p id="tktOffline" class="small offline-note"></p>
                 <p id="qrTimer" class="timer-text"></p>
                 <div class="timer-bar"><span id="qrTimerBar"></span></div>
               </div>
             </div>
 
             <div class="btn-row">
+              <button id="transferBtn" class="btn-neon-alt" type="button">🎁 Send to a friend</button>
+              <button id="calendarBtn" class="btn-ghost" type="button">📅 Add to calendar</button>
+              <button id="directionsBtn" class="btn-ghost" type="button">🧭 Directions</button>
               <button id="copyTokenBtn" class="btn-cyan" type="button">Copy QR code</button>
               <button id="printPdfBtn" class="btn-purple" type="button">Print / Save PDF</button>
               <button id="refundBtn" class="btn-danger" type="button">Request refund</button>
             </div>
+
+            <form id="reviewForm" class="review-box hidden" novalidate>
+              <h3 id="reviewTitle">Rate this event</h3>
+              <div id="starPicker" class="star-picker" role="group" aria-label="Rating">
+                <button type="button" data-star="1" aria-label="1 star">★</button>
+                <button type="button" data-star="2" aria-label="2 stars">★</button>
+                <button type="button" data-star="3" aria-label="3 stars">★</button>
+                <button type="button" data-star="4" aria-label="4 stars">★</button>
+                <button type="button" data-star="5" aria-label="5 stars">★</button>
+              </div>
+              <input id="reviewComment" type="text" maxlength="400" placeholder="What did you think? (optional)" aria-label="Review comment" />
+              <button class="btn-neon" type="submit">Post verified review</button>
+            </form>
           </div>
         </section>
       </div>
@@ -252,6 +279,15 @@
   </main>
 
   <div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+  <dialog id="reviewsDialog" class="dialog">
+    <div class="flex-between">
+      <h2 id="reviewsTitle">Reviews</h2>
+      <button id="closeReviews" class="btn-ghost" type="button" aria-label="Close">✕</button>
+    </div>
+    <p class="muted small">Only people whose ticket was scanned at the gate can review — no fake ratings.</p>
+    <div id="reviewsList"></div>
+  </dialog>
 
   <script src="app.js" defer></script>
 </body>

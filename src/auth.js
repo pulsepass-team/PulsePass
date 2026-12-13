@@ -46,41 +46,56 @@ function requireRole(...roles) {
   };
 }
 
-// ---- Rotating QR tokens ----
-// Token format: TICKETID.SLOT.SIGNATURE — the signature is an HMAC only the server can create,
-// so a hand-made or edited QR code is rejected, and a screenshot expires after its 30s slot.
+// ---- Rotating QR tokens (work offline, like a 2-factor code) ----
+// Each ticket has its own key: HMAC(QR_SECRET, ticket id + key version). The owner's phone gets that
+// key once and then makes a new code every 30 s by itself, even without internet:
+//     TICKETID.SLOT.SIGNATURE   where SIGNATURE = HMAC(ticket key, "TICKETID|SLOT")
+// Only the server knows QR_SECRET, so codes can't be forged; a screenshot expires after its slot;
+// and transferring a ticket bumps the key version, so the previous owner's codes stop working.
 const SLOT_SECONDS = 30;
 const currentSlot = () => Math.floor(Date.now() / 1000 / SLOT_SECONDS);
 
-function qrSignature(ticketId, slot) {
-  return crypto
-    .createHmac("sha256", secret("QR_SECRET"))
-    .update(`${ticketId}|${slot}`)
-    .digest("base64url")
-    .slice(0, 22);
+function ticketKey(ticketId, version = 0) {
+  return crypto.createHmac("sha256", secret("QR_SECRET")).update(`ticket-key|${ticketId}|${version}`).digest();
 }
 
-function makeQrToken(ticketId) {
+function qrSignature(ticketId, slot, version = 0) {
+  return crypto.createHmac("sha256", ticketKey(ticketId, version)).update(`${ticketId}|${slot}`).digest("base64url").slice(0, 22);
+}
+
+// What the owner's phone needs to make codes offline.
+function qrKeyFor(ticketId, version = 0) {
+  const nowSec = Math.floor(Date.now() / 1000);
   const slot = currentSlot();
-  const secondsLeft = SLOT_SECONDS - (Math.floor(Date.now() / 1000) % SLOT_SECONDS);
-  return { token: `${ticketId}.${slot}.${qrSignature(ticketId, slot)}`, secondsLeft, slotSeconds: SLOT_SECONDS };
+  return {
+    key: ticketKey(ticketId, version).toString("base64url"),
+    serverTime: Date.now(),
+    slotSeconds: SLOT_SECONDS,
+    // also a ready-made code, for browsers without Web Crypto
+    token: `${ticketId}.${slot}.${qrSignature(ticketId, slot, version)}`,
+    secondsLeft: SLOT_SECONDS - (nowSec % SLOT_SECONDS),
+  };
 }
 
-// Returns { ticketId } or { error, ticketId? }
-function verifyQrToken(raw) {
+// Splits a scanned code; returns null when it isn't in the PulsePass format.
+function parseQrToken(raw) {
   const parts = String(raw || "").trim().split(".");
-  if (parts.length !== 3) return { error: "invalid" };
+  if (parts.length !== 3) return null;
   const [ticketId, slotStr, sig] = parts;
   const slot = Number(slotStr);
-  if (!ticketId || !Number.isInteger(slot)) return { error: "invalid" };
-  const expected = Buffer.from(qrSignature(ticketId, slot));
-  const given = Buffer.from(sig);
-  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
-    return { error: "forged", ticketId };
-  }
-  const now = currentSlot();
-  if (slot !== now && slot !== now - 1) return { error: "expired", ticketId };
-  return { ticketId };
+  if (!/^TKT-[A-Z0-9]{4,12}$/.test(ticketId) || !Number.isInteger(slot) || !sig) return null;
+  return { ticketId, slot, sig };
 }
 
-module.exports = { signToken, requireAuth, requireRole, makeQrToken, verifyQrToken };
+// Checks a parsed code against the ticket's current key version. Returns "ok" | "forged" | "expired".
+// One slot of clock difference either way is allowed (phones' clocks are rarely exact).
+function checkQrToken(parsed, version = 0) {
+  const expected = Buffer.from(qrSignature(parsed.ticketId, parsed.slot, version));
+  const given = Buffer.from(parsed.sig);
+  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) return "forged";
+  const now = currentSlot();
+  if (Math.abs(parsed.slot - now) > 1) return "expired";
+  return "ok";
+}
+
+module.exports = { signToken, requireAuth, requireRole, qrKeyFor, parseQrToken, checkQrToken, qrSignature, currentSlot };

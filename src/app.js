@@ -5,7 +5,7 @@ const crypto = require("crypto");
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const db = require("./db");
-const { signToken, requireAuth, requireRole, makeQrToken, verifyQrToken } = require("./auth");
+const { signToken, requireAuth, requireRole, qrKeyFor, parseQrToken, checkQrToken } = require("./auth");
 
 const app = express();
 app.disable("x-powered-by");
@@ -189,19 +189,53 @@ app.patch(
 
 // ---------- Events ----------
 const EVENT_COLUMNS = `e.id, e.title, e.venue, e.description, e.ticket_type AS "type", e.price,
-  e.seat_limit AS "limit", e.sold, e.starts_at AS "startsAt", e.organiser_id AS "organiserId"`;
+  e.seat_limit AS "limit", e.sold, e.starts_at AS "startsAt", e.organiser_id AS "organiserId",
+  (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'offered' AND w.expires_at > NOW())::int AS "held",
+  (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'waiting')::int AS "waiting",
+  (SELECT ROUND(AVG(r.rating)::numeric, 1)::float FROM reviews r WHERE r.event_id = e.id) AS "rating",
+  (SELECT COUNT(*) FROM reviews r WHERE r.event_id = e.id)::int AS "reviewCount"`;
+
+// ---------- Smart waitlist ----------
+// When seats free up (refunds) and people are waiting, the first in line gets the seat HELD for them
+// for 30 minutes. Held seats can't be bought by anyone else. Unclaimed holds expire and pass on.
+// Runs lazily (on page loads, purchases, refunds) so no background job is needed — fits Vercel.
+const HOLD_MINUTES = 30;
+async function processWaitlist(t) {
+  await t.query("SELECT pg_advisory_xact_lock(4242)"); // one at a time, so a seat is never offered twice
+  await t.query("UPDATE waitlist SET status = 'expired' WHERE status = 'offered' AND expires_at <= NOW()");
+  await t.query(
+    `WITH free AS (
+       SELECT e.id, e.seat_limit - e.sold
+         - (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'offered') AS n
+       FROM events e
+       WHERE (e.starts_at IS NULL OR e.starts_at > NOW())
+         AND EXISTS (SELECT 1 FROM waitlist w WHERE w.event_id = e.id AND w.status = 'waiting')
+     ), ranked AS (
+       SELECT w.id, f.n, ROW_NUMBER() OVER (PARTITION BY w.event_id ORDER BY w.created_at, w.id) AS rn
+       FROM waitlist w JOIN free f ON f.id = w.event_id
+       WHERE w.status = 'waiting'
+     )
+     UPDATE waitlist SET status = 'offered', offered_at = NOW(),
+       expires_at = NOW() + ($1 || ' minutes')::interval
+     WHERE id IN (SELECT id FROM ranked WHERE rn <= n)`,
+    [String(HOLD_MINUTES)]
+  );
+}
+const refreshWaitlist = () => db.tx(processWaitlist);
 
 app.get(
   "/api/events",
   route(async (req, res) => {
     const q = str(req.query.q, 80);
+    await refreshWaitlist();
     const { rows } = await db.query(
       `SELECT ${EVENT_COLUMNS} FROM events e
        WHERE ($1 = '' OR e.title ILIKE '%' || $1 || '%' OR e.venue ILIKE '%' || $1 || '%')
-       ORDER BY e.starts_at NULLS LAST, e.id`,
+       ORDER BY (e.starts_at IS NOT NULL AND e.starts_at < NOW() - INTERVAL '6 hours'), e.starts_at NULLS LAST, e.id`,
       [q]
     );
-    res.json({ events: rows });
+    for (const ev of rows) ev.seatsLeft = Math.max(0, ev.limit - ev.sold - ev.held);
+    res.json({ events: rows, serverTime: Date.now() });
   })
 );
 
@@ -249,17 +283,23 @@ app.post(
     if (card === SANDBOX_DECLINE) throw new HttpError(402, "Sandbox card declined. Try 4242 4242 4242 4242.");
 
     const tickets = await db.tx(async (t) => {
+      await processWaitlist(t);
+      const evRow = (await t.query("SELECT starts_at FROM events WHERE id = $1", [eventId])).rows[0];
+      if (!evRow) throw new HttpError(404, "Event not found.");
+      if (evRow.starts_at && new Date(evRow.starts_at) <= new Date()) throw new HttpError(400, "This event has already started.");
       // Atomic seat reservation: this UPDATE only succeeds if enough seats remain, so we can never oversell
-      // even when many people buy at the same moment.
+      // even when many people buy at the same moment. Seats held for OTHER people on the waitlist don't count
+      // as free; a seat held for you does.
       const upd = await t.query(
         `UPDATE events SET sold = sold + $1 WHERE id = $2 AND sold + $1 <= seat_limit
+           - (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = $2 AND w.status = 'offered' AND w.user_id <> $3)
          RETURNING id, title, price, ticket_type`,
-        [qty, eventId]
+        [qty, eventId, req.user.id]
       );
       if (!upd.rows.length) {
-        const ev = await t.query("SELECT 1 FROM events WHERE id = $1", [eventId]);
-        throw new HttpError(ev.rows.length ? 409 : 404, ev.rows.length ? "Not enough seats left for this order." : "Event not found.");
+        throw new HttpError(409, "Not enough seats left for this order. Join the waitlist and we'll hold the next free seat for you.");
       }
+      await t.query("UPDATE waitlist SET status = 'claimed' WHERE event_id = $1 AND user_id = $2 AND status IN ('offered', 'waiting')", [eventId, req.user.id]);
       const ev = upd.rows[0];
       const created = [];
       for (let i = 0; i < qty; i++) {
@@ -281,7 +321,10 @@ app.get(
   route(async (req, res) => {
     const { rows } = await db.query(
       `SELECT t.id, t.event_id AS "eventId", e.title AS "eventTitle", e.venue, e.ticket_type AS "type",
-              e.starts_at AS "startsAt", t.price, t.status, t.created_at AS "createdAt", u.name AS owner
+              e.starts_at AS "startsAt", t.price, t.status, t.created_at AS "createdAt", u.name AS owner,
+              (SELECT fu.name FROM ticket_transfers tt JOIN users fu ON fu.id = tt.from_user
+                WHERE tt.ticket_id = t.id AND tt.to_user = t.owner_id ORDER BY tt.id DESC LIMIT 1) AS "transferredFrom",
+              EXISTS (SELECT 1 FROM reviews r WHERE r.event_id = t.event_id AND r.user_id = t.owner_id) AS "reviewed"
        FROM tickets t JOIN events e ON e.id = t.event_id JOIN users u ON u.id = t.owner_id
        WHERE t.owner_id = $1 ORDER BY t.created_at DESC`,
       [req.user.id]
@@ -305,8 +348,8 @@ app.get(
   requireAuth,
   route(async (req, res) => {
     const ticket = await getOwnedTicket(req.params.id, req.user.id);
-    if (ticket.status !== "valid") return res.json({ status: ticket.status, token: null });
-    res.json({ status: ticket.status, ...makeQrToken(ticket.id) });
+    if (ticket.status !== "valid") return res.json({ status: ticket.status, token: null, key: null });
+    res.json({ status: ticket.status, ...qrKeyFor(ticket.id, ticket.key_version) });
   })
 );
 
@@ -325,6 +368,7 @@ app.post(
       );
       if (!upd.rows.length) return false;
       await t.query("UPDATE events SET sold = sold - 1 WHERE id = $1 AND sold > 0", [upd.rows[0].event_id]);
+      await processWaitlist(t); // the freed seat goes to the next person on the waitlist
       return true;
     });
     if (!ok) throw new HttpError(400, "Only valid, unused tickets can be refunded.");
@@ -339,28 +383,42 @@ app.post(
   requireRole("organiser", "admin"),
   route(async (req, res) => {
     const raw = str(req.body.token, 200);
-    const check = verifyQrToken(raw);
-
-    if (check.error === "invalid") {
+    const parsed = parseQrToken(raw);
+    if (!parsed) {
       await logFraud(`Invalid QR format scanned by ${req.user.name}: "${raw.slice(0, 60)}"`);
       return res.json({ ok: false, reason: "REJECTED: Invalid QR code format." });
     }
-    if (check.error === "forged") {
-      await logFraud(`Forged/tampered QR for ${check.ticketId} (scanned by ${req.user.name})`, check.ticketId);
-      return res.json({ ok: false, reason: "REJECTED: QR signature is not genuine." });
-    }
-    if (check.error === "expired") {
-      await logFraud(`Expired QR screenshot rejected for ${check.ticketId}`, check.ticketId);
-      return res.json({ ok: false, reason: "REJECTED: Screenshot expired (30s slot passed)." });
-    }
 
     const { rows } = await db.query(
-      `SELECT t.id, t.status, t.used_at, e.title, e.organiser_id, u.name AS owner
+      `SELECT t.id, t.status, t.used_at, t.key_version, e.title, e.organiser_id, u.name AS owner
        FROM tickets t JOIN events e ON e.id = t.event_id JOIN users u ON u.id = t.owner_id WHERE t.id = $1`,
-      [check.ticketId]
+      [parsed.ticketId]
     );
     const ticket = rows[0];
-    if (!ticket) return res.json({ ok: false, reason: "REJECTED: Ticket not found." });
+    if (!ticket) {
+      await logFraud(`QR for unknown ticket ${parsed.ticketId} (scanned by ${req.user.name})`, parsed.ticketId);
+      return res.json({ ok: false, reason: "REJECTED: Ticket not found." });
+    }
+
+    const check = checkQrToken(parsed, ticket.key_version);
+    if (check === "forged") {
+      // Maybe a code from before the ticket was transferred?
+      const old = ticket.key_version > 0 && checkQrToken(parsed, ticket.key_version - 1) !== "forged";
+      await logFraud(
+        old
+          ? `Old owner's QR used for transferred ticket ${ticket.id} (scanned by ${req.user.name})`
+          : `Forged/tampered QR for ${ticket.id} (scanned by ${req.user.name})`,
+        ticket.id
+      );
+      return res.json({
+        ok: false,
+        reason: old ? "REJECTED: This ticket was transferred — this is the previous owner's QR." : "REJECTED: QR signature is not genuine.",
+      });
+    }
+    if (check === "expired") {
+      await logFraud(`Expired QR screenshot rejected for ${ticket.id}`, ticket.id);
+      return res.json({ ok: false, reason: "REJECTED: Screenshot expired (30s slot passed)." });
+    }
     if (req.user.role !== "admin" && ticket.organiser_id !== req.user.id) {
       return res.json({ ok: false, reason: `REJECTED: Ticket is for "${ticket.title}", which is not your event.` });
     }
@@ -373,6 +431,140 @@ app.post(
       return res.json({ ok: false, reason: `REJECTED: Ticket ${ticket.id} is already ${current.toUpperCase()}!` });
     }
     res.json({ ok: true, reason: `VALID: Entry granted to ${ticket.owner} (${ticket.id}) — ${ticket.title}` });
+  })
+);
+
+// ---------- Ticket transfer (face value, anti-scalping) ----------
+const MAX_TRANSFERS = 2;
+app.post(
+  "/api/tickets/:id/transfer",
+  requireAuth,
+  route(async (req, res) => {
+    const email = str(req.body.email, 120).toLowerCase();
+    const ticket = await getOwnedTicket(req.params.id, req.user.id);
+    if (ticket.status !== "valid") throw new HttpError(400, "Only valid, unused tickets can be transferred.");
+    if (ticket.starts_at && new Date(ticket.starts_at) <= new Date()) throw new HttpError(400, "Transfers close once the event has started.");
+    const to = (await db.query("SELECT id, name FROM users WHERE email = $1", [email])).rows[0];
+    if (!to) throw new HttpError(404, "No PulsePass account uses that email. Ask your friend to sign up first.");
+    if (to.id === req.user.id) throw new HttpError(400, "You already own this ticket.");
+    const count = (await db.query("SELECT COUNT(*)::int AS n FROM ticket_transfers WHERE ticket_id = $1", [ticket.id])).rows[0].n;
+    if (count >= MAX_TRANSFERS) throw new HttpError(400, `A ticket can be transferred at most ${MAX_TRANSFERS} times (anti-scalping rule).`);
+
+    const ok = await db.tx(async (t) => {
+      // New owner + new key version: every QR the old owner could make stops working immediately.
+      const upd = await t.query(
+        "UPDATE tickets SET owner_id = $1, key_version = key_version + 1 WHERE id = $2 AND owner_id = $3 AND status = 'valid' RETURNING id",
+        [to.id, ticket.id, req.user.id]
+      );
+      if (!upd.rows.length) return false;
+      await t.query("INSERT INTO ticket_transfers (ticket_id, from_user, to_user) VALUES ($1, $2, $3)", [ticket.id, req.user.id, to.id]);
+      return true;
+    });
+    if (!ok) throw new HttpError(409, "The ticket changed meanwhile. Please refresh.");
+    res.json({ ok: true, to: to.name });
+  })
+);
+
+// ---------- Waitlist ----------
+app.post(
+  "/api/events/:id/waitlist",
+  requireAuth,
+  route(async (req, res) => {
+    const eventId = Number(req.params.id);
+    const result = await db.tx(async (t) => {
+      await processWaitlist(t);
+      const ev = (
+        await t.query(
+          `SELECT e.seat_limit, e.sold, e.starts_at,
+             (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'offered')::int AS held
+           FROM events e WHERE e.id = $1`,
+          [eventId]
+        )
+      ).rows[0];
+      if (!ev) throw new HttpError(404, "Event not found.");
+      if (ev.starts_at && new Date(ev.starts_at) <= new Date()) throw new HttpError(400, "This event has already started.");
+      if (ev.seat_limit - ev.sold - ev.held > 0) throw new HttpError(400, "Seats are still available — you can book directly.");
+      const existing = (await t.query("SELECT status FROM waitlist WHERE event_id = $1 AND user_id = $2", [eventId, req.user.id])).rows[0];
+      if (existing && ["waiting", "offered"].includes(existing.status)) return existing.status;
+      await t.query(
+        `INSERT INTO waitlist (event_id, user_id) VALUES ($1, $2)
+         ON CONFLICT (event_id, user_id) DO UPDATE SET status = 'waiting', created_at = NOW(), offered_at = NULL, expires_at = NULL`,
+        [eventId, req.user.id]
+      );
+      await processWaitlist(t);
+      return "waiting";
+    });
+    res.status(201).json({ status: result });
+  })
+);
+
+app.delete(
+  "/api/events/:id/waitlist",
+  requireAuth,
+  route(async (req, res) => {
+    await db.tx(async (t) => {
+      await t.query("UPDATE waitlist SET status = 'left' WHERE event_id = $1 AND user_id = $2 AND status IN ('waiting', 'offered')", [
+        Number(req.params.id),
+        req.user.id,
+      ]);
+      await processWaitlist(t); // a released hold goes to the next person
+    });
+    res.json({ ok: true });
+  })
+);
+
+app.get(
+  "/api/waitlist/mine",
+  requireAuth,
+  route(async (req, res) => {
+    await refreshWaitlist();
+    const { rows } = await db.query(
+      `SELECT w.event_id AS "eventId", e.title, w.status, w.expires_at AS "expiresAt",
+         (SELECT COUNT(*) FROM waitlist o WHERE o.event_id = w.event_id AND o.status = 'waiting'
+            AND (o.created_at, o.id) <= (w.created_at, w.id))::int AS position
+       FROM waitlist w JOIN events e ON e.id = w.event_id
+       WHERE w.user_id = $1 AND w.status IN ('waiting', 'offered')
+       ORDER BY w.created_at`,
+      [req.user.id]
+    );
+    res.json({ waitlist: rows, serverTime: Date.now() });
+  })
+);
+
+// ---------- Verified reviews ----------
+// Only people whose ticket was scanned at the gate can review, so ratings come from real attendees.
+app.get(
+  "/api/events/:id/reviews",
+  route(async (req, res) => {
+    const { rows } = await db.query(
+      `SELECT r.rating, r.comment, r.created_at AS "createdAt", split_part(u.name, ' ', 1) AS name
+       FROM reviews r JOIN users u ON u.id = r.user_id
+       WHERE r.event_id = $1 ORDER BY r.created_at DESC LIMIT 30`,
+      [Number(req.params.id)]
+    );
+    res.json({ reviews: rows });
+  })
+);
+
+app.post(
+  "/api/events/:id/reviews",
+  requireAuth,
+  route(async (req, res) => {
+    const eventId = Number(req.params.id);
+    const rating = Number(req.body.rating);
+    const comment = str(req.body.comment, 400);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new HttpError(400, "Choose 1 to 5 stars.");
+    const attended = await db.query("SELECT 1 FROM tickets WHERE event_id = $1 AND owner_id = $2 AND status = 'used' LIMIT 1", [
+      eventId,
+      req.user.id,
+    ]);
+    if (!attended.rows.length) throw new HttpError(403, "Only attendees whose ticket was scanned at the gate can review this event.");
+    await db.query(
+      `INSERT INTO reviews (event_id, user_id, rating, comment) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (event_id, user_id) DO UPDATE SET rating = EXCLUDED.rating, comment = EXCLUDED.comment, created_at = NOW()`,
+      [eventId, req.user.id, rating, comment]
+    );
+    res.status(201).json({ ok: true });
   })
 );
 
