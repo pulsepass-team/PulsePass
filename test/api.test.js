@@ -1,0 +1,89 @@
+// Run with: npm test   (uses a throwaway in-memory database)
+process.env.PGLITE_DIR = "memory://";
+delete process.env.DATABASE_URL;
+const test = require("node:test");
+const assert = require("node:assert");
+const app = require("../src/app");
+
+let base, server;
+test.before(async () => {
+  await require("../src/db").ready();
+  server = app.listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+test.after(() => server.close());
+
+async function call(path, { method = "GET", body, token } = {}) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, data: await res.json() };
+}
+
+test("full ticket lifecycle", async () => {
+  const reg = await call("/auth/register", { method: "POST", body: { name: "Dua", email: "dua@test.com", password: "secret1" } });
+  assert.equal(reg.status, 201);
+  const user = reg.data.token;
+
+  const org = (await call("/auth/register", { method: "POST", body: { name: "Org", email: "org@test.com", password: "secret1", role: "organiser" } })).data.token;
+  const admin = (await call("/auth/login", { method: "POST", body: { email: "admin@pulsepass.local", password: "admin12345" } })).data.token;
+  assert.ok(admin);
+
+  // attendee cannot create events
+  assert.equal((await call("/events", { method: "POST", token: user, body: { title: "x", venue: "y", price: 1, limit: 1 } })).status, 403);
+  const created = await call("/events", { method: "POST", token: org, body: { title: "<b>Tiny</b>", venue: "Room", price: 500, limit: 2 } });
+  assert.equal(created.status, 201);
+  const evId = created.data.id;
+
+  // declined card, oversell
+  assert.equal((await call("/orders", { method: "POST", token: user, body: { eventId: evId, qty: 1, cardNumber: "4000 0000 0000 0002" } })).status, 402);
+  assert.equal((await call("/orders", { method: "POST", token: user, body: { eventId: evId, qty: 3, cardNumber: "4242424242424242" } })).status, 409);
+  const order = await call("/orders", { method: "POST", token: user, body: { eventId: evId, qty: 2, cardNumber: "4242 4242 4242 4242" } });
+  assert.equal(order.status, 201);
+  assert.equal((await call("/orders", { method: "POST", token: user, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } })).status, 409);
+
+  const [t1, t2] = order.data.tickets;
+  const mine = await call("/tickets/mine", { token: user });
+  assert.equal(mine.data.tickets.length, 2);
+  assert.equal((await call(`/tickets/${t1.id}/qr`, { token: org })).status, 404, "others can't see my QR");
+
+  const qr = (await call(`/tickets/${t1.id}/qr`, { token: user })).data.token;
+  // attendees can't scan
+  assert.equal((await call("/scan", { method: "POST", token: user, body: { token: qr } })).status, 403);
+  // forged signature
+  const forged = qr.replace(/\.[^.]+$/, ".AAAAAAAAAAAAAAAAAAAAAA");
+  assert.match((await call("/scan", { method: "POST", token: org, body: { token: forged } })).data.reason, /not genuine/);
+  // expired slot
+  const [id, slot] = qr.split(".");
+  const old = `${id}.${Number(slot) - 5}.xxxxxxxxxxxxxxxxxxxxxx`;
+  assert.match((await call("/scan", { method: "POST", token: org, body: { token: old } })).data.reason, /not genuine|expired/);
+  // valid then duplicate
+  assert.equal((await call("/scan", { method: "POST", token: org, body: { token: qr } })).data.ok, true);
+  assert.match((await call("/scan", { method: "POST", token: org, body: { token: qr } })).data.reason, /already USED/);
+
+  // refund second ticket frees a seat
+  assert.equal((await call(`/tickets/${t2.id}/refund`, { method: "POST", token: user })).status, 200);
+  assert.equal((await call(`/tickets/${t2.id}/refund`, { method: "POST", token: user })).status, 400);
+  const evs = (await call("/events")).data.events;
+  assert.equal(evs.find((e) => e.id === evId).sold, 1);
+
+  const stats = (await call("/stats/organiser", { token: org })).data;
+  assert.deepEqual(stats.totals, { sold: 1, revenue: 500, refunds: 1, checkins: 1 });
+
+  const overview = await call("/admin/overview", { token: admin });
+  assert.equal(overview.status, 200);
+  assert.ok(overview.data.logs.length >= 3);
+  assert.equal((await call("/admin/overview", { token: org })).status, 403);
+});
+
+test("concurrent purchases never oversell", async () => {
+  const u = (await call("/auth/register", { method: "POST", body: { name: "R", email: "race@test.com", password: "secret1" } })).data.token;
+  const org = (await call("/auth/login", { method: "POST", body: { email: "org@test.com", password: "secret1" } })).data.token;
+  const evId = (await call("/events", { method: "POST", token: org, body: { title: "Race", venue: "V", price: 1, limit: 3 } })).data.id;
+  const results = await Promise.all(
+    Array.from({ length: 10 }, () => call("/orders", { method: "POST", token: u, body: { eventId: evId, qty: 1, cardNumber: "4242424242424242" } }))
+  );
+  assert.equal(results.filter((r) => r.status === 201).length, 3);
+});

@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#000000" />
+  <title>PulsePass — Neon Event Ticketing</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="brand">
+      <span class="pulse-dot"></span>
+      <h1>PulsePass</h1>
+    </div>
+    <div class="nav-controls">
+      <span id="navUser" class="muted"></span>
+      <button id="logoutBtn" class="btn-ghost hidden" type="button">Log out</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ============ AUTH ============ -->
+    <section id="authView" class="card neon-border auth-card hidden">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="login" type="button" role="tab">Log in</button>
+        <button class="tab" data-tab="register" type="button" role="tab">Create account</button>
+      </div>
+
+      <form id="authForm" novalidate>
+        <div id="nameField" class="hidden">
+          <label for="authName">Full name</label>
+          <input id="authName" type="text" autocomplete="name" placeholder="e.g. Dua e Zainab" />
+        </div>
+
+        <label for="authEmail">Email</label>
+        <input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required />
+
+        <label for="authPassword">Password</label>
+        <input id="authPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters" required />
+
+        <div id="roleField" class="hidden">
+          <label for="authRole">I want to</label>
+          <select id="authRole">
+            <option value="attendee">Buy tickets (Attendee)</option>
+            <option value="organiser">Host events (Organiser)</option>
+          </select>
+        </div>
+
+        <button id="authSubmit" class="btn-neon" type="submit">Log in</button>
+        <p class="muted small">Demo admin: <code>admin@pulsepass.local</code> / <code>admin12345</code> (change it in <code>.env</code>).</p>
+      </form>
+    </section>
+
+    <!-- ============ APP ============ -->
+    <div id="appView" class="hidden">
+      <section class="card neon-border flex-between">
+        <div>
+          <h2 id="welcomeTitle">Welcome</h2>
+          <p class="muted" id="roleHint"></p>
+        </div>
+        <form class="auth-box" id="profileForm">
+          <input id="userNameInput" type="text" placeholder="Your name" aria-label="Your name" />
+          <button class="btn-cyan" type="submit">Update name</button>
+        </form>
+      </section>
+
+      <nav class="view-tabs" id="viewTabs"></nav>
+
+      <!-- Attendee -->
+      <div id="attendeeView" class="view-section hidden">
+        <section class="card">
+          <div class="flex-between">
+            <h2>Upcoming Events</h2>
+            <input id="eventSearch" class="search" type="search" placeholder="Search events or venues…" aria-label="Search events" />
+          </div>
+          <div id="eventsContainer" class="grid-cards"><div class="skeleton"></div><div class="skeleton"></div></div>
+        </section>
+
+        <section class="grid-two">
+          <div class="card" id="checkoutCard">
+            <h2>Sandbox Checkout</h2>
+            <p class="muted">Test mode — no real money. <code>4242 4242 4242 4242</code> succeeds, <code>4000 0000 0000 0002</code> is declined.</p>
+            <label for="checkoutSummary">Selected event</label>
+            <input id="checkoutSummary" type="text" readonly placeholder="Click 'Book Ticket' on an event" />
+
+            <label for="ticketQty">Quantity (max 5)</label>
+            <div class="qty-row">
+              <button type="button" class="btn-ghost qty-btn" data-step="-1" aria-label="Fewer">−</button>
+              <input id="ticketQty" type="number" min="1" max="5" value="1" />
+              <button type="button" class="btn-ghost qty-btn" data-step="1" aria-label="More">+</button>
+            </div>
+
+            <label for="cardNumber">Test card number</label>
+            <input id="cardNumber" type="text" inputmode="numeric" value="4242 4242 4242 4242" />
+
+            <p class="order-total">Total: <strong id="orderTotal">PKR 0</strong></p>
+            <button id="payBtn" class="btn-neon" type="button">Pay & Generate Pulse Ticket</button>
+          </div>
+
+          <div class="card">
+            <h2>My Live Pulse Ticket</h2>
+            <label for="myTicketsSelect">Select ticket</label>
+            <select id="myTicketsSelect"></select>
+
+            <div id="ticketCardBox" class="ticket-box">
+              <div class="qr-wrapper">
+                <div id="qrCodeBox"></div>
+              </div>
+              <div class="ticket-meta">
+                <h3 id="tktEventTitle">No ticket yet</h3>
+                <p id="tktTypeOwner" class="muted">Book a ticket to see your live QR</p>
+                <p id="tktStatusBadge" class="badge">STATUS: --</p>
+                <p id="qrTimer" class="timer-text"></p>
+                <div class="timer-bar"><span id="qrTimerBar"></span></div>
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="copyTokenBtn" class="btn-cyan" type="button">Copy QR code</button>
+              <button id="printPdfBtn" class="btn-purple" type="button">Print / Save PDF</button>
+              <button id="refundBtn" class="btn-danger" type="button">Request refund</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Organiser -->
+      <div id="organiserView" class="view-section hidden">
+        <section class="card">
+          <div class="flex-between">
+            <h2>Gate Entry Scanner</h2>
+            <span class="pill">Checked in: <strong id="crowdCount">0</strong></span>
+          </div>
+          <div class="scanner-row">
+            <input id="scannerInput" type="text" placeholder="Paste live QR code here…" aria-label="QR code" />
+            <button id="verifyScanBtn" class="btn-neon" type="button">Scan & Verify</button>
+            <button id="cameraBtn" class="btn-cyan" type="button">📷 Use camera</button>
+          </div>
+          <div id="cameraReader" class="camera hidden"></div>
+          <p id="scanResultBox" class="scan-result">Waiting for ticket scan…</p>
+        </section>
+
+        <section class="grid-two">
+          <form class="card" id="createEventForm">
+            <h2>Create New Event</h2>
+            <label for="newEventTitle">Event title</label>
+            <input id="newEventTitle" type="text" placeholder="e.g. Neon Synth Night" required />
+
+            <label for="newEventVenue">Venue</label>
+            <input id="newEventVenue" type="text" placeholder="e.g. Main Auditorium" required />
+
+            <label for="newEventDate">Date & time</label>
+            <input id="newEventDate" type="datetime-local" />
+
+            <label for="newEventDesc">Short description</label>
+            <input id="newEventDesc" type="text" placeholder="What makes it special?" />
+
+            <div class="grid-three">
+              <div>
+                <label for="newTicketType">Ticket type</label>
+                <input id="newTicketType" type="text" value="General" />
+              </div>
+              <div>
+                <label for="newTicketPrice">Price (PKR)</label>
+                <input id="newTicketPrice" type="number" min="0" value="1200" />
+              </div>
+              <div>
+                <label for="newTicketLimit">Seats</label>
+                <input id="newTicketLimit" type="number" min="1" value="50" />
+              </div>
+            </div>
+
+            <button class="btn-neon" type="submit">Publish Event</button>
+          </form>
+
+          <div class="card">
+            <h2>Sales Dashboard</h2>
+            <div class="stats-grid">
+              <div class="stat-tile"><span class="muted">Tickets sold</span><h3 id="orgSold">0</h3></div>
+              <div class="stat-tile"><span class="muted">Revenue (PKR)</span><h3 id="orgRevenue">0</h3></div>
+              <div class="stat-tile"><span class="muted">Refunds</span><h3 id="orgRefunds">0</h3></div>
+              <div class="stat-tile"><span class="muted">Checked in</span><h3 id="orgCheckins">0</h3></div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Event</th><th>Sold</th><th>Revenue</th><th>In</th></tr></thead>
+                <tbody id="orgEventsTable"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Admin -->
+      <div id="adminView" class="view-section hidden">
+        <section class="card">
+          <h2>Admin Control & Fraud Logs</h2>
+          <div class="stats-grid four">
+            <div class="stat-tile"><span class="muted">Users</span><h3 id="admUsers">0</h3></div>
+            <div class="stat-tile"><span class="muted">Events</span><h3 id="admEvents">0</h3></div>
+            <div class="stat-tile"><span class="muted">Active tickets</span><h3 id="admTickets">0</h3></div>
+            <div class="stat-tile"><span class="muted">Blocked scans</span><h3 id="admFraud">0</h3></div>
+          </div>
+          <div id="adminLogsList" class="logs-box"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div id="toastHost" class="toast-host" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

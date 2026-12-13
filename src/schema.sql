@@ -1,0 +1,46 @@
+-- PulsePass database schema (PostgreSQL). Safe to run many times.
+
+CREATE TABLE IF NOT EXISTS users (
+  id            SERIAL PRIMARY KEY,
+  name          TEXT NOT NULL,
+  email         TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role          TEXT NOT NULL DEFAULT 'attendee' CHECK (role IN ('attendee', 'organiser', 'admin')),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS events (
+  id           SERIAL PRIMARY KEY,
+  title        TEXT NOT NULL,
+  venue        TEXT NOT NULL,
+  description  TEXT NOT NULL DEFAULT '',
+  ticket_type  TEXT NOT NULL DEFAULT 'General',
+  price        INTEGER NOT NULL CHECK (price >= 0),
+  seat_limit   INTEGER NOT NULL CHECK (seat_limit > 0),
+  sold         INTEGER NOT NULL DEFAULT 0 CHECK (sold >= 0),
+  starts_at    TIMESTAMPTZ,
+  organiser_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CHECK (sold <= seat_limit)
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+  id         TEXT PRIMARY KEY,
+  event_id   INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  price      INTEGER NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'valid' CHECK (status IN ('valid', 'used', 'refunded')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  used_at    TIMESTAMPTZ,
+  refunded_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS tickets_owner_idx ON tickets(owner_id);
+CREATE INDEX IF NOT EXISTS tickets_event_idx ON tickets(event_id);
+
+CREATE TABLE IF NOT EXISTS fraud_logs (
+  id         SERIAL PRIMARY KEY,
+  message    TEXT NOT NULL,
+  ticket_id  TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

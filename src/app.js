@@ -1,0 +1,348 @@
+// PulsePass Express app: REST API under /api and the frontend from /public.
+require("dotenv").config({ quiet: true });
+const path = require("path");
+const crypto = require("crypto");
+const express = require("express");
+const bcrypt = require("bcryptjs");
+const db = require("./db");
+const { signToken, requireAuth, requireRole, makeQrToken, verifyQrToken } = require("./auth");
+
+const app = express();
+app.disable("x-powered-by");
+app.use(express.json({ limit: "20kb" }));
+
+// Small helper so async errors reach the error handler.
+const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const str = (v, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const publicUser = (u) => ({ id: u.id, name: u.name, email: u.email, role: u.role });
+const newTicketId = () => `TKT-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+
+async function logFraud(message, ticketId = null) {
+  await db.query("INSERT INTO fraud_logs (message, ticket_id) VALUES ($1, $2)", [message, ticketId]);
+}
+
+// ---------- Health ----------
+app.get(
+  "/api/health",
+  route(async (_req, res) => {
+    await db.query("SELECT 1");
+    res.json({ ok: true });
+  })
+);
+
+// ---------- Auth ----------
+app.post(
+  "/api/auth/register",
+  route(async (req, res) => {
+    const name = str(req.body.name, 80);
+    const email = str(req.body.email, 120).toLowerCase();
+    const password = typeof req.body.password === "string" ? req.body.password : "";
+    // Demo convenience: anyone may sign up as organiser. Admins are only created from env vars.
+    const role = req.body.role === "organiser" ? "organiser" : "attendee";
+
+    if (!name || !/^\S+@\S+\.\S+$/.test(email)) throw new HttpError(400, "Enter your name and a valid email.");
+    if (password.length < 6) throw new HttpError(400, "Password must be at least 6 characters.");
+
+    const exists = await db.query("SELECT 1 FROM users WHERE email = $1", [email]);
+    if (exists.rows.length) throw new HttpError(409, "An account with this email already exists.");
+
+    const hash = await bcrypt.hash(password, 10);
+    const { rows } = await db.query(
+      "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4) RETURNING *",
+      [name, email, hash, role]
+    );
+    res.status(201).json({ token: signToken(rows[0]), user: publicUser(rows[0]) });
+  })
+);
+
+app.post(
+  "/api/auth/login",
+  route(async (req, res) => {
+    const email = str(req.body.email, 120).toLowerCase();
+    const password = typeof req.body.password === "string" ? req.body.password : "";
+    const { rows } = await db.query("SELECT * FROM users WHERE email = $1", [email]);
+    const user = rows[0];
+    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+      throw new HttpError(401, "Wrong email or password.");
+    }
+    res.json({ token: signToken(user), user: publicUser(user) });
+  })
+);
+
+app.get(
+  "/api/auth/me",
+  requireAuth,
+  route(async (req, res) => {
+    const { rows } = await db.query("SELECT * FROM users WHERE id = $1", [req.user.id]);
+    if (!rows[0]) throw new HttpError(401, "Account no longer exists.");
+    res.json({ user: publicUser(rows[0]) });
+  })
+);
+
+app.patch(
+  "/api/auth/me",
+  requireAuth,
+  route(async (req, res) => {
+    const name = str(req.body.name, 80);
+    if (!name) throw new HttpError(400, "Name cannot be empty.");
+    const { rows } = await db.query("UPDATE users SET name = $1 WHERE id = $2 RETURNING *", [name, req.user.id]);
+    res.json({ token: signToken(rows[0]), user: publicUser(rows[0]) });
+  })
+);
+
+// ---------- Events ----------
+const EVENT_COLUMNS = `e.id, e.title, e.venue, e.description, e.ticket_type AS "type", e.price,
+  e.seat_limit AS "limit", e.sold, e.starts_at AS "startsAt", e.organiser_id AS "organiserId"`;
+
+app.get(
+  "/api/events",
+  route(async (req, res) => {
+    const q = str(req.query.q, 80);
+    const { rows } = await db.query(
+      `SELECT ${EVENT_COLUMNS} FROM events e
+       WHERE ($1 = '' OR e.title ILIKE '%' || $1 || '%' OR e.venue ILIKE '%' || $1 || '%')
+       ORDER BY e.starts_at NULLS LAST, e.id`,
+      [q]
+    );
+    res.json({ events: rows });
+  })
+);
+
+app.post(
+  "/api/events",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const title = str(req.body.title, 120);
+    const venue = str(req.body.venue, 120);
+    const description = str(req.body.description, 500);
+    const type = str(req.body.type, 40) || "General";
+    const price = Number(req.body.price);
+    const limit = Number(req.body.limit);
+    const startsAt = req.body.startsAt ? new Date(req.body.startsAt) : null;
+
+    if (!title || !venue) throw new HttpError(400, "Title and venue are required.");
+    if (!Number.isInteger(price) || price < 0) throw new HttpError(400, "Price must be a whole number (0 or more).");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100000) throw new HttpError(400, "Seat limit must be 1–100000.");
+    if (startsAt && Number.isNaN(startsAt.getTime())) throw new HttpError(400, "Invalid event date.");
+
+    const { rows } = await db.query(
+      `INSERT INTO events (title, venue, description, ticket_type, price, seat_limit, starts_at, organiser_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [title, venue, description, type, price, limit, startsAt ? startsAt.toISOString() : null, req.user.id]
+    );
+    res.status(201).json({ id: rows[0].id });
+  })
+);
+
+// ---------- Orders (sandbox checkout) ----------
+const SANDBOX_DECLINE = "4000000000000002";
+
+app.post(
+  "/api/orders",
+  requireAuth,
+  route(async (req, res) => {
+    const eventId = Number(req.body.eventId);
+    const qty = Number(req.body.qty);
+    const card = str(req.body.cardNumber, 30).replace(/\s+/g, "");
+
+    if (!Number.isInteger(eventId)) throw new HttpError(400, "Please select an event first.");
+    if (!Number.isInteger(qty) || qty < 1 || qty > 5) throw new HttpError(400, "You can buy 1 to 5 tickets per order.");
+    if (!/^\d{12,19}$/.test(card)) throw new HttpError(400, "Enter a test card number (e.g. 4242 4242 4242 4242).");
+    if (card === SANDBOX_DECLINE) throw new HttpError(402, "Sandbox card declined. Try 4242 4242 4242 4242.");
+
+    const tickets = await db.tx(async (t) => {
+      // Atomic seat reservation: this UPDATE only succeeds if enough seats remain, so we can never oversell
+      // even when many people buy at the same moment.
+      const upd = await t.query(
+        `UPDATE events SET sold = sold + $1 WHERE id = $2 AND sold + $1 <= seat_limit
+         RETURNING id, title, price, ticket_type`,
+        [qty, eventId]
+      );
+      if (!upd.rows.length) {
+        const ev = await t.query("SELECT 1 FROM events WHERE id = $1", [eventId]);
+        throw new HttpError(ev.rows.length ? 409 : 404, ev.rows.length ? "Not enough seats left for this order." : "Event not found.");
+      }
+      const ev = upd.rows[0];
+      const created = [];
+      for (let i = 0; i < qty; i++) {
+        const id = newTicketId();
+        await t.query("INSERT INTO tickets (id, event_id, owner_id, price) VALUES ($1, $2, $3, $4)", [id, ev.id, req.user.id, ev.price]);
+        created.push({ id, eventTitle: ev.title, type: ev.ticket_type, price: ev.price, status: "valid" });
+      }
+      return created;
+    });
+
+    res.status(201).json({ tickets, total: tickets.reduce((s, t) => s + t.price, 0) });
+  })
+);
+
+// ---------- Tickets ----------
+app.get(
+  "/api/tickets/mine",
+  requireAuth,
+  route(async (req, res) => {
+    const { rows } = await db.query(
+      `SELECT t.id, t.event_id AS "eventId", e.title AS "eventTitle", e.venue, e.ticket_type AS "type",
+              e.starts_at AS "startsAt", t.price, t.status, t.created_at AS "createdAt", u.name AS owner
+       FROM tickets t JOIN events e ON e.id = t.event_id JOIN users u ON u.id = t.owner_id
+       WHERE t.owner_id = $1 ORDER BY t.created_at DESC`,
+      [req.user.id]
+    );
+    res.json({ tickets: rows });
+  })
+);
+
+async function getOwnedTicket(ticketId, userId) {
+  const { rows } = await db.query(
+    `SELECT t.*, e.starts_at FROM tickets t JOIN events e ON e.id = t.event_id WHERE t.id = $1`,
+    [ticketId]
+  );
+  const ticket = rows[0];
+  if (!ticket || ticket.owner_id !== userId) throw new HttpError(404, "Ticket not found.");
+  return ticket;
+}
+
+app.get(
+  "/api/tickets/:id/qr",
+  requireAuth,
+  route(async (req, res) => {
+    const ticket = await getOwnedTicket(req.params.id, req.user.id);
+    if (ticket.status !== "valid") return res.json({ status: ticket.status, token: null });
+    res.json({ status: ticket.status, ...makeQrToken(ticket.id) });
+  })
+);
+
+app.post(
+  "/api/tickets/:id/refund",
+  requireAuth,
+  route(async (req, res) => {
+    const ticket = await getOwnedTicket(req.params.id, req.user.id);
+    if (ticket.starts_at && new Date(ticket.starts_at) <= new Date()) {
+      throw new HttpError(400, "Refunds close once the event has started.");
+    }
+    const ok = await db.tx(async (t) => {
+      const upd = await t.query(
+        "UPDATE tickets SET status = 'refunded', refunded_at = NOW() WHERE id = $1 AND status = 'valid' RETURNING event_id",
+        [ticket.id]
+      );
+      if (!upd.rows.length) return false;
+      await t.query("UPDATE events SET sold = sold - 1 WHERE id = $1 AND sold > 0", [upd.rows[0].event_id]);
+      return true;
+    });
+    if (!ok) throw new HttpError(400, "Only valid, unused tickets can be refunded.");
+    res.json({ ok: true, refunded: ticket.price });
+  })
+);
+
+// ---------- Gate scanner ----------
+app.post(
+  "/api/scan",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const raw = str(req.body.token, 200);
+    const check = verifyQrToken(raw);
+
+    if (check.error === "invalid") {
+      await logFraud(`Invalid QR format scanned by ${req.user.name}: "${raw.slice(0, 60)}"`);
+      return res.json({ ok: false, reason: "REJECTED: Invalid QR code format." });
+    }
+    if (check.error === "forged") {
+      await logFraud(`Forged/tampered QR for ${check.ticketId} (scanned by ${req.user.name})`, check.ticketId);
+      return res.json({ ok: false, reason: "REJECTED: QR signature is not genuine." });
+    }
+    if (check.error === "expired") {
+      await logFraud(`Expired QR screenshot rejected for ${check.ticketId}`, check.ticketId);
+      return res.json({ ok: false, reason: "REJECTED: Screenshot expired (30s slot passed)." });
+    }
+
+    const { rows } = await db.query(
+      `SELECT t.id, t.status, t.used_at, e.title, e.organiser_id, u.name AS owner
+       FROM tickets t JOIN events e ON e.id = t.event_id JOIN users u ON u.id = t.owner_id WHERE t.id = $1`,
+      [check.ticketId]
+    );
+    const ticket = rows[0];
+    if (!ticket) return res.json({ ok: false, reason: "REJECTED: Ticket not found." });
+    if (req.user.role !== "admin" && ticket.organiser_id !== req.user.id) {
+      return res.json({ ok: false, reason: `REJECTED: Ticket is for "${ticket.title}", which is not your event.` });
+    }
+
+    // Atomic check-in: only one scan can flip valid -> used, even if two gates scan at once.
+    const upd = await db.query("UPDATE tickets SET status = 'used', used_at = NOW() WHERE id = $1 AND status = 'valid' RETURNING id", [ticket.id]);
+    if (!upd.rows.length) {
+      const current = (await db.query("SELECT status FROM tickets WHERE id = $1", [ticket.id])).rows[0].status;
+      await logFraud(`Duplicate/invalid entry blocked for ${ticket.id} (${current})`, ticket.id);
+      return res.json({ ok: false, reason: `REJECTED: Ticket ${ticket.id} is already ${current.toUpperCase()}!` });
+    }
+    res.json({ ok: true, reason: `VALID: Entry granted to ${ticket.owner} (${ticket.id}) — ${ticket.title}` });
+  })
+);
+
+// ---------- Dashboards ----------
+app.get(
+  "/api/stats/organiser",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const all = req.user.role === "admin";
+    const { rows } = await db.query(
+      `SELECT e.id, e.title, e.seat_limit AS "limit", e.sold,
+         COUNT(t.id) FILTER (WHERE t.status <> 'refunded')::int AS "soldCount",
+         COALESCE(SUM(t.price) FILTER (WHERE t.status <> 'refunded'), 0)::int AS revenue,
+         COUNT(t.id) FILTER (WHERE t.status = 'refunded')::int AS refunds,
+         COUNT(t.id) FILTER (WHERE t.status = 'used')::int AS checkins
+       FROM events e LEFT JOIN tickets t ON t.event_id = e.id
+       WHERE $1::boolean OR e.organiser_id = $2
+       GROUP BY e.id ORDER BY e.id`,
+      [all, req.user.id]
+    );
+    const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+    res.json({
+      totals: { sold: sum("soldCount"), revenue: sum("revenue"), refunds: sum("refunds"), checkins: sum("checkins") },
+      events: rows,
+    });
+  })
+);
+
+app.get(
+  "/api/admin/overview",
+  requireAuth,
+  requireRole("admin"),
+  route(async (_req, res) => {
+    const [counts, logs] = await Promise.all([
+      db.query(`SELECT
+         (SELECT COUNT(*) FROM users)::int AS users,
+         (SELECT COUNT(*) FROM events)::int AS events,
+         (SELECT COUNT(*) FROM tickets WHERE status <> 'refunded')::int AS tickets,
+         (SELECT COUNT(*) FROM fraud_logs)::int AS "fraudAttempts"`),
+      db.query(`SELECT id, message, created_at AS "createdAt" FROM fraud_logs ORDER BY id DESC LIMIT 100`),
+    ]);
+    res.json({ counts: counts.rows[0], logs: logs.rows });
+  })
+);
+
+// Unknown API routes -> JSON 404
+app.use("/api", (_req, res) => res.status(404).json({ error: "Not found." }));
+
+// ---------- Frontend ----------
+app.use(express.static(path.join(__dirname, "..", "public")));
+
+// ---------- Errors ----------
+// eslint-disable-next-line no-unused-vars
+app.use((err, _req, res, _next) => {
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+  if (err.type === "entity.parse.failed") return res.status(400).json({ error: "Invalid JSON body." });
+  console.error(err);
+  res.status(500).json({ error: "Something went wrong on the server." });
+});
+
+module.exports = app;
