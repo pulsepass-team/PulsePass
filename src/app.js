@@ -10,6 +10,42 @@ const { signToken, requireAuth, requireRole, qrKeyFor, parseQrToken, checkQrToke
 const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "20kb" }));
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+  });
+  next();
+});
+
+// Simple per-IP rate limits (per server instance). Stops floods and password guessing from
+// eating database capacity. RATE_LIMIT=off disables them (used by the automated tests).
+const buckets = new Map();
+function rateLimit(name, max, windowMs, { writesOnly = false } = {}) {
+  return (req, res, next) => {
+    if (process.env.RATE_LIMIT === "off" || (writesOnly && req.method === "GET")) return next();
+    const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+    const key = `${name}|${ip}`;
+    const t = Date.now();
+    let b = buckets.get(key);
+    if (!b || b.reset <= t) {
+      b = { n: 0, reset: t + windowMs };
+      buckets.set(key, b);
+      if (buckets.size > 20000) for (const [k, v] of buckets) if (v.reset <= t) buckets.delete(k);
+    }
+    if (++b.n > max) {
+      res.set("Retry-After", String(Math.ceil((b.reset - t) / 1000)));
+      return res.status(429).json({ error: "Too many requests — please wait a minute and try again." });
+    }
+    next();
+  };
+}
+app.use("/api/auth", rateLimit("auth", 30, 60000, { writesOnly: true }));
+app.use("/api/events/:id/promo-check", rateLimit("promo", 20, 60000));
+app.use("/api", rateLimit("write", 120, 60000, { writesOnly: true }));
+app.use("/api", rateLimit("read", 600, 60000));
 
 // Small helper so async errors reach the error handler.
 const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -196,7 +232,7 @@ const CATEGORIES = ["Music", "Tech", "Business", "Food", "Sports", "Arts", "Educ
 
 const EVENT_COLUMNS = `e.id, e.title, e.venue, e.description, e.ticket_type AS "type", e.price,
   e.seat_limit AS "limit", e.sold, e.starts_at AS "startsAt", e.ends_at AS "endsAt", e.organiser_id AS "organiserId",
-  e.city, e.area, e.category, e.status,
+  e.city, e.area, e.category, e.status, e.featured, e.image_url AS "imageUrl",
   (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'offered' AND w.expires_at > NOW())::int AS "held",
   (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'waiting')::int AS "waiting",
   (SELECT ROUND(AVG(r.rating)::numeric, 1)::float FROM reviews r WHERE r.event_id = e.id) AS "rating",
@@ -236,6 +272,11 @@ app.get(
     if (city) add("e.city = ?", city);
     if (category) add("e.category = ?", category);
     if (ids.length) add("e.id = ANY(?::int[])", ids);
+    if (req.query.featured === "1") where.push("e.featured");
+    const organiser = Number(req.query.organiser);
+    if (Number.isInteger(organiser) && organiser > 0) add("e.organiser_id = ?", organiser);
+    const exclude = Number(req.query.exclude);
+    if (Number.isInteger(exclude) && exclude > 0) add("e.id <> ?", exclude);
     if (price === "free") where.push("e.price = 0");
     if (price === "under1000") where.push("e.price < 1000");
     if (price === "under3000") where.push("e.price < 3000");
@@ -318,6 +359,10 @@ function readEventFields(body, { partial = false } = {}) {
     f.category = CATEGORIES.includes(body.category) ? body.category : "Community";
   }
   if (!partial || has("area")) f.area = str(body.area, 80);
+  if (!partial || has("imageUrl")) {
+    f.image_url = str(body.imageUrl, 500) || null;
+    if (f.image_url && !/^https:\/\/[^\s"'()<>\\]+$/.test(f.image_url)) throw new HttpError(400, "The cover image must be an https:// link to a picture.");
+  }
   if (!partial || has("description")) f.description = str(body.description, 2000);
   if (!partial || has("type")) f.ticket_type = str(body.type, 40) || "General";
   if (!partial || has("price")) {
@@ -378,7 +423,16 @@ app.patch(
       ...cols.map((c) => f[c]),
       ev.id,
     ]);
-    if (f.seat_limit !== undefined) await refreshWaitlist(); // more seats -> offer them to the waitlist
+    if (f.seat_limit !== undefined) await refreshWaitlist([ev.id]); // more seats -> offer them to the waitlist
+    const moved = ["starts_at", "venue", "city", "area"].filter((c) => f[c] !== undefined && String(f[c] ?? "") !== String(ev[c] instanceof Date ? ev[c].toISOString() : ev[c] ?? ""));
+    if (moved.length) {
+      await notifyHolders(db, ev.id, {
+        kind: "update",
+        title: `${f.title || ev.title}: ${moved.includes("starts_at") ? "time" : "venue"} changed`,
+        body: "The announcer changed the event details. Check the new time and place before you go.",
+        link: `#/event/${ev.id}`,
+      });
+    }
     res.json({ ok: true });
   })
 );
@@ -393,9 +447,15 @@ app.post(
     if (ev.status === "cancelled") throw new HttpError(400, "Already cancelled.");
     const refunded = await db.tx(async (t) => {
       const r = await t.query(
-        "UPDATE tickets SET status = 'refunded', refunded_at = NOW() WHERE event_id = $1 AND status = 'valid' RETURNING price",
+        "UPDATE tickets SET status = 'refunded', refunded_at = NOW() WHERE event_id = $1 AND status = 'valid' RETURNING price, owner_id",
         [ev.id]
       );
+      await notify(t, r.rows.map((x) => x.owner_id), {
+        kind: "cancelled",
+        title: `${ev.title} was cancelled`,
+        body: "The announcer cancelled this event. Your ticket was refunded automatically.",
+        link: "#/tickets",
+      });
       await t.query("UPDATE events SET status = 'cancelled', sold = GREATEST(0, sold - $2) WHERE id = $1", [ev.id, r.rows.length]);
       await t.query("UPDATE waitlist SET status = 'left' WHERE event_id = $1 AND status IN ('waiting', 'offered')", [ev.id]);
       return { count: r.rows.length, amount: r.rows.reduce((s2, x) => s2 + x.price, 0) };
@@ -412,7 +472,7 @@ app.get(
   route(async (req, res) => {
     const ev = await getManagedEvent(req.params.id, req.user);
     const { rows } = await db.query(
-      `SELECT t.id, u.name, u.email, t.status, t.price, t.created_at, t.used_at
+      `SELECT t.id, u.name, u.email, t.status, t.price, t.promo_code, t.created_at, t.used_at
        FROM tickets t JOIN users u ON u.id = t.owner_id WHERE t.event_id = $1 ORDER BY t.created_at`,
       [ev.id]
     );
@@ -420,7 +480,7 @@ app.get(
       const text = v === null || v === undefined ? "" : v instanceof Date ? v.toISOString() : String(v);
       return /^[=+\-@]/.test(text) ? `"'${text.replace(/"/g, '""')}"` : `"${text.replace(/"/g, '""')}"`; // no spreadsheet formulas
     };
-    const csv = [["Ticket", "Name", "Email", "Status", "Price (PKR)", "Bought at", "Checked in at"], ...rows.map((r) => [r.id, r.name, r.email, r.status, r.price, r.created_at, r.used_at])]
+    const csv = [["Ticket", "Name", "Email", "Status", "Price (PKR)", "Promo code", "Bought at", "Checked in at"], ...rows.map((r) => [r.id, r.name, r.email, r.status, r.price, r.promo_code, r.created_at, r.used_at])]
       .map((r) => r.map(cell).join(","))
       .join("\r\n");
     res.set("Content-Type", "text/csv; charset=utf-8");
@@ -434,16 +494,18 @@ app.get(
 // for 30 minutes. Held seats can't be bought by anyone else. Unclaimed holds expire and pass on.
 // Runs lazily (on page loads, purchases, refunds) so no background job is needed — fits Vercel.
 const HOLD_MINUTES = 30;
-async function processWaitlist(t) {
-  await t.query("SELECT pg_advisory_xact_lock(4242)"); // one at a time, so a seat is never offered twice
-  await t.query("UPDATE waitlist SET status = 'expired' WHERE status = 'offered' AND expires_at <= NOW()");
-  await t.query(
+// Locks are per event, so busy events never slow down purchases for other events.
+async function processWaitlist(t, eventIds) {
+  const ids = [...new Set([].concat(eventIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  if (!ids.length) return;
+  for (const id of ids) await t.query("SELECT pg_advisory_xact_lock(4242, $1)", [id]); // a seat is never offered twice
+  await t.query("UPDATE waitlist SET status = 'expired' WHERE event_id = ANY($1::int[]) AND status = 'offered' AND expires_at <= NOW()", [ids]);
+  const offered = await t.query(
     `WITH free AS (
        SELECT e.id, e.seat_limit - e.sold
          - (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'offered') AS n
        FROM events e
-       WHERE e.status = 'active' AND (e.starts_at IS NULL OR e.starts_at > NOW())
-         AND EXISTS (SELECT 1 FROM waitlist w WHERE w.event_id = e.id AND w.status = 'waiting')
+       WHERE e.id = ANY($2::int[]) AND e.status = 'active' AND (e.starts_at IS NULL OR e.starts_at > NOW())
      ), ranked AS (
        SELECT w.id, f.n, ROW_NUMBER() OVER (PARTITION BY w.event_id ORDER BY w.created_at, w.id) AS rn
        FROM waitlist w JOIN free f ON f.id = w.event_id
@@ -451,11 +513,201 @@ async function processWaitlist(t) {
      )
      UPDATE waitlist SET status = 'offered', offered_at = NOW(),
        expires_at = NOW() + ($1 || ' minutes')::interval
-     WHERE id IN (SELECT id FROM ranked WHERE rn <= n)`,
-    [String(HOLD_MINUTES)]
+     WHERE id IN (SELECT id FROM ranked WHERE rn <= n)
+     RETURNING user_id, event_id`,
+    [String(HOLD_MINUTES), ids]
+  );
+  for (const r of offered.rows) {
+    await notify(t, [r.user_id], {
+      kind: "waitlist",
+      title: "A seat opened up for you",
+      body: `It's held for you for ${HOLD_MINUTES} minutes — book it before it passes to the next person.`,
+      link: `#/event/${r.event_id}`,
+    });
+  }
+}
+const refreshWaitlist = (ids) => db.tx((t) => processWaitlist(t, ids));
+
+// ---------- Notifications ----------
+async function notify(q, userIds, { kind, title, body = "", link = "" }) {
+  const ids = [...new Set(userIds)].filter(Boolean);
+  if (!ids.length) return;
+  await q.query(
+    "INSERT INTO notifications (user_id, kind, title, body, link) SELECT u, $2, $3, $4, $5 FROM unnest($1::int[]) AS u",
+    [ids, kind, title.slice(0, 160), body.slice(0, 500), link]
   );
 }
-const refreshWaitlist = () => db.tx(processWaitlist);
+async function notifyHolders(q, eventId, msg) {
+  await q.query(
+    `INSERT INTO notifications (user_id, kind, title, body, link)
+     SELECT DISTINCT owner_id, $2, $3, $4, $5 FROM tickets WHERE event_id = $1 AND status IN ('valid', 'used')`,
+    [eventId, msg.kind, msg.title.slice(0, 160), (msg.body || "").slice(0, 500), msg.link || ""]
+  );
+}
+
+// ---------- Promo codes ----------
+const discounted = (price, pct) => Math.round((price * (100 - (pct || 0))) / 100);
+const findPromo = async (q, eventId, code) =>
+  (
+    await q.query(
+      `SELECT * FROM promo_codes WHERE event_id = $1 AND code = $2
+         AND (max_uses IS NULL OR used < max_uses) AND (expires_at IS NULL OR expires_at > NOW())`,
+      [eventId, code]
+    )
+  ).rows[0];
+
+app.post(
+  "/api/events/:id/promo-check",
+  route(async (req, res) => {
+    const eventId = Number(req.params.id) || 0;
+    const code = str(req.body.code, 30).toUpperCase();
+    const ev = (await db.query("SELECT price FROM events WHERE id = $1", [eventId])).rows[0];
+    const promo = code && ev && (await findPromo(db, eventId, code));
+    if (!promo) throw new HttpError(400, "That promo code isn't valid for this event (or it has run out).");
+    res.json({ code, percentOff: promo.percent_off, unitPrice: discounted(ev.price, promo.percent_off) });
+  })
+);
+
+const promoOut = (p) => ({ id: p.id, code: p.code, percentOff: p.percent_off, maxUses: p.max_uses, used: p.used, expiresAt: p.expires_at });
+app.get(
+  "/api/events/:id/promos",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const ev = await getManagedEvent(req.params.id, req.user);
+    const { rows } = await db.query("SELECT * FROM promo_codes WHERE event_id = $1 ORDER BY created_at DESC", [ev.id]);
+    res.json({ promos: rows.map(promoOut) });
+  })
+);
+app.post(
+  "/api/events/:id/promos",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const ev = await getManagedEvent(req.params.id, req.user);
+    const code = str(req.body.code, 30).toUpperCase();
+    const pct = Number(req.body.percentOff);
+    const maxUses = req.body.maxUses === "" || req.body.maxUses == null ? null : Number(req.body.maxUses);
+    if (!/^[A-Z0-9_-]{3,20}$/.test(code)) throw new HttpError(400, "Codes are 3–20 letters or numbers (e.g. EARLYBIRD).");
+    if (!Number.isInteger(pct) || pct < 1 || pct > 100) throw new HttpError(400, "Discount must be between 1% and 100%.");
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) throw new HttpError(400, "Max uses must be 1 or more (or empty for unlimited).");
+    const { rows } = await db.query(
+      `INSERT INTO promo_codes (event_id, code, percent_off, max_uses) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (event_id, code) DO NOTHING RETURNING *`,
+      [ev.id, code, pct, maxUses]
+    );
+    if (!rows.length) throw new HttpError(409, "This event already has that code.");
+    res.status(201).json({ promo: promoOut(rows[0]) });
+  })
+);
+app.delete(
+  "/api/events/:id/promos/:promoId",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const ev = await getManagedEvent(req.params.id, req.user);
+    await db.query("DELETE FROM promo_codes WHERE id = $1 AND event_id = $2", [Number(req.params.promoId) || 0, ev.id]);
+    res.json({ ok: true });
+  })
+);
+
+// ---------- Announcer updates to ticket holders ----------
+app.get(
+  "/api/events/:id/updates",
+  route(async (req, res) => {
+    const { rows } = await db.query(
+      `SELECT id, message, created_at AS "createdAt" FROM event_updates WHERE event_id = $1 ORDER BY created_at DESC LIMIT 20`,
+      [Number(req.params.id) || 0]
+    );
+    cachePublic(res, 10);
+    res.json({ updates: rows });
+  })
+);
+app.post(
+  "/api/events/:id/updates",
+  requireAuth,
+  requireRole("organiser", "admin"),
+  route(async (req, res) => {
+    const ev = await getManagedEvent(req.params.id, req.user);
+    const message = str(req.body.message, 500);
+    if (message.length < 3) throw new HttpError(400, "Write a short message for your guests.");
+    const update = await db.tx(async (t) => {
+      const { rows } = await t.query(
+        `INSERT INTO event_updates (event_id, message) VALUES ($1, $2) RETURNING id, message, created_at AS "createdAt"`,
+        [ev.id, message]
+      );
+      await notifyHolders(t, ev.id, { kind: "update", title: `Update: ${ev.title}`, body: message, link: `#/event/${ev.id}` });
+      return rows[0];
+    });
+    const reached = (await db.query("SELECT COUNT(DISTINCT owner_id)::int AS n FROM tickets WHERE event_id = $1 AND status IN ('valid', 'used')", [ev.id])).rows[0].n;
+    res.status(201).json({ update, reached });
+  })
+);
+
+// ---------- Notifications ----------
+app.get(
+  "/api/notifications",
+  requireAuth,
+  route(async (req, res) => {
+    const [list, unread] = await Promise.all([
+      db.query(
+        `SELECT id, kind, title, body, link, read_at IS NOT NULL AS read, created_at AS "createdAt"
+         FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 30`,
+        [req.user.id]
+      ),
+      db.query("SELECT COUNT(*)::int AS n FROM notifications WHERE user_id = $1 AND read_at IS NULL", [req.user.id]),
+    ]);
+    res.set("Cache-Control", "no-store");
+    res.json({ notifications: list.rows, unread: unread.rows[0].n });
+  })
+);
+app.post(
+  "/api/notifications/read",
+  requireAuth,
+  route(async (req, res) => {
+    await db.query("UPDATE notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL", [req.user.id]);
+    res.json({ ok: true });
+  })
+);
+
+// ---------- Announcer public profile ----------
+app.get(
+  "/api/organisers/:id",
+  route(async (req, res) => {
+    const id = Number(req.params.id) || 0;
+    const u = (await db.query("SELECT id, name, role, created_at FROM users WHERE id = $1 AND role IN ('organiser', 'admin')", [id])).rows[0];
+    if (!u) throw new HttpError(404, "Announcer not found.");
+    const [stats, events] = await Promise.all([
+      db.query(
+        `SELECT COUNT(*)::int AS events,
+           (SELECT COUNT(*) FROM tickets t JOIN events e2 ON e2.id = t.event_id WHERE e2.organiser_id = $1 AND t.status <> 'refunded')::int AS guests,
+           (SELECT ROUND(AVG(r.rating)::numeric, 1)::float FROM reviews r JOIN events e3 ON e3.id = r.event_id WHERE e3.organiser_id = $1) AS rating,
+           (SELECT COUNT(*) FROM reviews r JOIN events e4 ON e4.id = r.event_id WHERE e4.organiser_id = $1)::int AS reviews
+         FROM events WHERE organiser_id = $1 AND status = 'active'`,
+        [id]
+      ),
+      db.query(
+        `SELECT ${EVENT_COLUMNS} FROM events e WHERE e.organiser_id = $1 AND e.status = 'active'
+           AND (e.starts_at IS NULL OR e.starts_at > NOW() - INTERVAL '6 hours') ORDER BY e.starts_at NULLS LAST LIMIT 24`,
+        [id]
+      ),
+    ]);
+    cachePublic(res, 30);
+    res.json({ organiser: { id: u.id, name: u.name, since: u.created_at }, stats: stats.rows[0], events: events.rows.map(withSeats) });
+  })
+);
+
+// ---------- Admin: feature events on the homepage ----------
+app.patch(
+  "/api/admin/events/:id",
+  requireAuth,
+  requireRole("admin"),
+  route(async (req, res) => {
+    const { rows } = await db.query("UPDATE events SET featured = $1 WHERE id = $2 RETURNING id, featured", [!!req.body.featured, Number(req.params.id) || 0]);
+    if (!rows[0]) throw new HttpError(404, "Event not found.");
+    res.json(rows[0]);
+  })
+);
 
 // ---------- Orders (sandbox checkout) ----------
 const SANDBOX_DECLINE = "4000000000000002";
@@ -470,15 +722,21 @@ app.post(
 
     if (!Number.isInteger(eventId)) throw new HttpError(400, "Please select an event first.");
     if (!Number.isInteger(qty) || qty < 1 || qty > 5) throw new HttpError(400, "You can buy 1 to 5 tickets per order.");
+    const promoCode = str(req.body.promoCode, 30).toUpperCase();
     const priceRow = (await db.query("SELECT price FROM events WHERE id = $1", [eventId])).rows[0];
-    const isFree = priceRow && priceRow.price === 0;
+    let percentOff = 0;
+    if (promoCode && priceRow) {
+      percentOff = (await findPromo(db, eventId, promoCode))?.percent_off || 0;
+      if (!percentOff) throw new HttpError(400, "That promo code isn't valid for this event (or it has run out).");
+    }
+    const isFree = priceRow && discounted(priceRow.price, percentOff) === 0;
     if (!isFree) {
       if (!/^\d{12,19}$/.test(card)) throw new HttpError(400, "Enter a test card number (e.g. 4242 4242 4242 4242).");
       if (card === SANDBOX_DECLINE) throw new HttpError(402, "Sandbox card declined. Try 4242 4242 4242 4242.");
     }
 
     const tickets = await db.tx(async (t) => {
-      await processWaitlist(t);
+      await processWaitlist(t, [eventId]);
       const evRow = (await t.query("SELECT starts_at, status FROM events WHERE id = $1", [eventId])).rows[0];
       if (!evRow) throw new HttpError(404, "Event not found.");
       if (evRow.status !== "active") throw new HttpError(400, "This event was cancelled.");
@@ -497,16 +755,27 @@ app.post(
       }
       await t.query("UPDATE waitlist SET status = 'claimed' WHERE event_id = $1 AND user_id = $2 AND status IN ('offered', 'waiting')", [eventId, req.user.id]);
       const ev = upd.rows[0];
-      const created = [];
-      for (let i = 0; i < qty; i++) {
-        const id = newTicketId();
-        await t.query("INSERT INTO tickets (id, event_id, owner_id, price) VALUES ($1, $2, $3, $4)", [id, ev.id, req.user.id, ev.price]);
-        created.push({ id, eventTitle: ev.title, type: ev.ticket_type, price: ev.price, status: "valid" });
+      if (promoCode) {
+        // Atomic too: a code with 10 uses can never be used 11 times, however many people check out at once.
+        const used = await t.query(
+          `UPDATE promo_codes SET used = used + $3 WHERE event_id = $1 AND code = $2
+             AND (max_uses IS NULL OR used + $3 <= max_uses) AND (expires_at IS NULL OR expires_at > NOW())
+           RETURNING percent_off`,
+          [eventId, promoCode, qty]
+        );
+        if (!used.rows.length) throw new HttpError(409, "That promo code just ran out. Remove it to book at the normal price.");
+        percentOff = used.rows[0].percent_off;
       }
-      return created;
+      const unit = discounted(ev.price, percentOff);
+      const ids = Array.from({ length: qty }, newTicketId);
+      await t.query(
+        "INSERT INTO tickets (id, event_id, owner_id, price, promo_code) SELECT unnest($1::text[]), $2, $3, $4, $5",
+        [ids, ev.id, req.user.id, unit, promoCode || null]
+      );
+      return ids.map((id) => ({ id, eventTitle: ev.title, type: ev.ticket_type, price: unit, status: "valid" }));
     });
 
-    res.status(201).json({ tickets, total: tickets.reduce((s, t) => s + t.price, 0) });
+    res.status(201).json({ tickets, total: tickets.reduce((s, t) => s + t.price, 0), percentOff });
   })
 );
 
@@ -532,7 +801,7 @@ app.get(
 
 async function getOwnedTicket(ticketId, userId) {
   const { rows } = await db.query(
-    `SELECT t.*, e.starts_at FROM tickets t JOIN events e ON e.id = t.event_id WHERE t.id = $1`,
+    `SELECT t.*, e.starts_at, e.title FROM tickets t JOIN events e ON e.id = t.event_id WHERE t.id = $1`,
     [ticketId]
   );
   const ticket = rows[0];
@@ -565,7 +834,7 @@ app.post(
       );
       if (!upd.rows.length) return false;
       await t.query("UPDATE events SET sold = sold - 1 WHERE id = $1 AND sold > 0", [upd.rows[0].event_id]);
-      await processWaitlist(t); // the freed seat goes to the next person on the waitlist
+      await processWaitlist(t, [upd.rows[0].event_id]); // the freed seat goes to the next person on the waitlist
       return true;
     });
     if (!ok) throw new HttpError(400, "Only valid, unused tickets can be refunded.");
@@ -655,6 +924,12 @@ app.post(
       );
       if (!upd.rows.length) return false;
       await t.query("INSERT INTO ticket_transfers (ticket_id, from_user, to_user) VALUES ($1, $2, $3)", [ticket.id, req.user.id, to.id]);
+      await notify(t, [to.id], {
+        kind: "transfer",
+        title: `${req.user.name || "A friend"} sent you a ticket`,
+        body: `${ticket.title || "Your new ticket"} is now in My tickets.`,
+        link: `#/tickets/${ticket.id}`,
+      });
       return true;
     });
     if (!ok) throw new HttpError(409, "The ticket changed meanwhile. Please refresh.");
@@ -669,7 +944,7 @@ app.post(
   route(async (req, res) => {
     const eventId = Number(req.params.id);
     const result = await db.tx(async (t) => {
-      await processWaitlist(t);
+      await processWaitlist(t, [eventId]);
       const ev = (
         await t.query(
           `SELECT e.seat_limit, e.sold, e.starts_at, e.status,
@@ -689,7 +964,7 @@ app.post(
          ON CONFLICT (event_id, user_id) DO UPDATE SET status = 'waiting', created_at = NOW(), offered_at = NULL, expires_at = NULL`,
         [eventId, req.user.id]
       );
-      await processWaitlist(t);
+      await processWaitlist(t, [eventId]);
       return "waiting";
     });
     res.status(201).json({ status: result });
@@ -705,7 +980,7 @@ app.delete(
         Number(req.params.id),
         req.user.id,
       ]);
-      await processWaitlist(t); // a released hold goes to the next person
+      await processWaitlist(t, [Number(req.params.id)]); // a released hold goes to the next person
     });
     res.json({ ok: true });
   })
@@ -715,7 +990,8 @@ app.get(
   "/api/waitlist/mine",
   requireAuth,
   route(async (req, res) => {
-    await refreshWaitlist();
+    const mine = await db.query("SELECT event_id FROM waitlist WHERE user_id = $1 AND status IN ('waiting', 'offered')", [req.user.id]);
+    await refreshWaitlist(mine.rows.map((r) => r.event_id));
     const { rows } = await db.query(
       `SELECT w.event_id AS "eventId", e.title, w.status, w.expires_at AS "expiresAt",
          (SELECT COUNT(*) FROM waitlist o WHERE o.event_id = w.event_id AND o.status = 'waiting'

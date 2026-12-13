@@ -125,3 +125,47 @@ UPDATE events SET city = 'Islamabad', area = 'Lake View Park', category = 'Music
   WHERE title = 'Cyberpunk Music Fest' AND area = '';
 UPDATE events SET city = 'Rawalpindi', area = 'Saddar', category = 'Tech', venue = 'NUST Seminar Hall'
   WHERE title = 'AI & Web Hackathon' AND area = '';
+
+-- ---------- v5: promo codes, notifications, announcer updates, featured events, cover images ----------
+ALTER TABLE events ADD COLUMN IF NOT EXISTS featured BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS image_url TEXT;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS promo_code TEXT;
+CREATE INDEX IF NOT EXISTS events_featured_idx ON events(featured) WHERE featured;
+CREATE INDEX IF NOT EXISTS tickets_event_status_idx ON tickets(event_id, status);
+CREATE INDEX IF NOT EXISTS fraud_logs_created_idx ON fraud_logs(created_at);
+
+CREATE TABLE IF NOT EXISTS promo_codes (
+  id SERIAL PRIMARY KEY,
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  percent_off INTEGER NOT NULL CHECK (percent_off BETWEEN 1 AND 100),
+  max_uses INTEGER CHECK (max_uses IS NULL OR max_uses > 0),
+  used INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (event_id, code)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id BIGSERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  read_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_updates (
+  id SERIAL PRIMARY KEY,
+  event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  message TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS event_updates_event_idx ON event_updates(event_id, created_at DESC);
+
+ALTER TABLE promo_codes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE event_updates ENABLE ROW LEVEL SECURITY;

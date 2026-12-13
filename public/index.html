@@ -56,6 +56,16 @@
           </select>
         </label>
         <button id="themeBtn" class="icon-btn" type="button" aria-label="Switch light / dark mode" title="Light / dark mode"></button>
+        <div class="notif-wrap">
+          <button id="notifBtn" class="icon-btn hidden" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notifPanel">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+            <span id="notifCount" class="badge hidden"></span>
+          </button>
+          <div id="notifPanel" class="notif-panel hidden" role="dialog" aria-label="Notifications">
+            <div class="notif-head"><strong>Notifications</strong><button id="notifReadBtn" class="link-btn" type="button">Mark all read</button></div>
+            <div id="notifList" class="notif-list"></div>
+          </div>
+        </div>
         <button id="installBtn" class="btn btn-ghost btn-sm hidden" type="button">Install app</button>
         <button id="signInBtn" class="btn btn-primary btn-sm" type="button">Sign in</button>
         <a id="accountBtn" class="avatar hidden" href="#/account" aria-label="Your account"></a>
@@ -82,6 +92,11 @@
             <button type="button" data-city="Rawalpindi" role="radio">Rawalpindi</button>
           </div>
         </form>
+      </div>
+
+      <div id="featuredBox" class="featured hidden">
+        <div class="section-head"><h2>Featured</h2><span class="muted small">Hand-picked by the PulsePass team</span></div>
+        <div id="featuredGrid" class="event-grid"></div>
       </div>
 
       <div class="chip-row" id="categoryChips" role="toolbar" aria-label="Categories"></div>
@@ -128,6 +143,9 @@
 
     <!-- ================= EVENT PAGE ================= -->
     <section id="view-event" class="view hidden"><div id="eventDetail"></div></section>
+
+    <!-- ================= ANNOUNCER PROFILE ================= -->
+    <section id="view-organiser" class="view hidden"><div id="organiserDetail"></div></section>
 
     <!-- ================= MY TICKETS ================= -->
     <section id="view-tickets" class="view hidden" aria-labelledby="ticketsTitle">
@@ -290,6 +308,11 @@
               </div>
             </div>
             <div class="field">
+              <label for="fImage">Cover image link <span class="muted">(optional)</span></label>
+              <input id="fImage" type="url" maxlength="500" placeholder="https://… (a photo or poster)" inputmode="url" />
+              <small class="hint">Paste an https:// link to an image. Without one, a clean category cover is used.</small>
+            </div>
+            <div class="field">
               <label for="fDesc">About the event</label>
               <textarea id="fDesc" rows="4" maxlength="2000" placeholder="What will people experience? Who is it for? Anything to bring?"></textarea>
             </div>
@@ -433,6 +456,34 @@
     </div>
     <p class="muted small">Only guests whose ticket was scanned at the door can review.</p>
     <div id="reviewsList"></div>
+  </dialog>
+
+  <dialog id="manageDialog" class="dialog dialog-wide" aria-labelledby="manageTitle">
+    <div class="dialog-head">
+      <h2 id="manageTitle">Manage event</h2>
+      <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+    </div>
+    <section class="manage-section">
+      <h3>Message your guests</h3>
+      <p class="muted small">Everyone with a ticket gets it as a notification, and it shows on the event page.</p>
+      <form id="updateForm" class="form">
+        <textarea id="updateMsg" rows="2" maxlength="500" placeholder="e.g. Gates open at 6:30 pm. Parking is available at Gate 2." aria-label="Message"></textarea>
+        <button class="btn btn-primary btn-sm" type="submit">Send update</button>
+      </form>
+      <div id="updatesList" class="updates"></div>
+    </section>
+    <section class="manage-section">
+      <h3>Promo codes</h3>
+      <p class="muted small">Give a discount to early birds, students or partners. Codes are checked at checkout.</p>
+      <form id="promoForm" class="promo-form">
+        <input id="promoCode" type="text" maxlength="20" placeholder="CODE (e.g. EARLYBIRD)" aria-label="Code" autocapitalize="characters" />
+        <input id="promoPct" type="number" min="1" max="100" value="20" aria-label="Percent off" />
+        <span class="muted small">% off</span>
+        <input id="promoMax" type="number" min="1" placeholder="Uses (∞)" aria-label="Maximum uses" />
+        <button class="btn btn-primary btn-sm" type="submit">Add code</button>
+      </form>
+      <div id="promoList"></div>
+    </section>
   </dialog>
 
   <div id="toastHost" class="toast-host" aria-live="polite"></div>

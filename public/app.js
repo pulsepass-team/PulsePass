@@ -59,6 +59,7 @@ try {
   state.user = JSON.parse(localStorage.getItem("pp_user") || "null");
 } catch {}
 if (!state.token) state.user = null;
+let notifs = [];
 
 // ---------- helpers ----------
 const escapeHtml = (s) =>
@@ -253,6 +254,7 @@ $("authForm").addEventListener("submit", (e) => {
     const then = state.afterLogin;
     state.afterLogin = null;
     loadWaitlist();
+    loadNotifications();
     if (then) await then();
     else render(true);
   });
@@ -298,6 +300,12 @@ function renderHeader() {
   $("accountBtn").textContent = u ? initials(u.name) : "";
   $("accountBtn").title = u ? `${u.name} — account` : "";
   $("adminLink").classList.toggle("hidden", !isAdmin());
+  $("notifBtn").classList.toggle("hidden", !u);
+  if (!u) {
+    notifs = [];
+    $("notifPanel").classList.add("hidden");
+    $("notifCount").classList.add("hidden");
+  }
   $("citySelect").value = state.city;
   document.querySelectorAll("#citySegment [data-city]").forEach((b) => {
     const on = b.dataset.city === state.city;
@@ -314,7 +322,7 @@ document.querySelectorAll("dialog").forEach((d) =>
 );
 
 // ---------- router ----------
-const VIEWS = ["explore", "event", "tickets", "host", "admin", "account"];
+const VIEWS = ["explore", "event", "organiser", "tickets", "host", "admin", "account"];
 const NEEDS_LOGIN = { tickets: "Sign in to see your tickets.", host: "Sign in to announce an event.", admin: "Admins only — please sign in.", account: "Sign in to manage your account." };
 
 function parseRoute() {
@@ -341,7 +349,7 @@ function render(force = false) {
     return;
   }
   VIEWS.forEach((v) => $(`view-${v}`).classList.toggle("hidden", v !== r.name));
-  const navKey = r.name === "event" ? "explore" : r.name;
+  const navKey = r.name === "event" || r.name === "organiser" ? "explore" : r.name;
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === navKey));
   if (!same) window.scrollTo({ top: 0 });
 
@@ -351,6 +359,7 @@ function render(force = false) {
     if (!state.meta) loadMeta();
   }
   if (r.name === "event") showEvent(Number(r.params[0]));
+  if (r.name === "organiser") showOrganiser(Number(r.params[0]));
   if (r.name === "tickets") {
     document.title = "My tickets · PulsePass";
     loadTickets(r.params[0]);
@@ -367,11 +376,24 @@ function render(force = false) {
 window.addEventListener("hashchange", () => render());
 
 // ---------- explore ----------
+const safeImg = (u) => (typeof u === "string" && /^https:\/\/[^\s"'()<>\\]+$/.test(u) ? u : "");
 function coverHtml(ev, cls = "") {
   const cat = catOf(ev.category);
+  const img = safeImg(ev.imageUrl);
   const badge = ev.startsAt ? `<div class="date-badge"><span>${escapeHtml(monShort(ev.startsAt))}</span><b>${escapeHtml(dayNum(ev.startsAt))}</b></div>` : "";
-  return `<div class="cover ${cls} cat-${cat}">${badge}${svg(CAT_ICONS[cat], "ico cover-ico")}</div>`;
+  return `<div class="cover ${cls} cat-${cat} ${img ? "has-img" : ""}">${img ? `<img src="${escapeHtml(img)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}${badge}${svg(CAT_ICONS[cat], "ico cover-ico")}${ev.featured && !cls ? '<span class="featured-tag">Featured</span>' : ""}</div>`;
 }
+// A broken cover image falls back to the category cover.
+document.addEventListener(
+  "error",
+  (e) => {
+    if (e.target.tagName === "IMG" && e.target.parentElement?.classList.contains("cover")) {
+      e.target.parentElement.classList.remove("has-img");
+      e.target.remove();
+    }
+  },
+  true
+);
 
 function seatInfo(ev) {
   const left = ev.seatsLeft ?? Math.max(0, ev.limit - ev.sold);
@@ -420,6 +442,7 @@ let loadSeq = 0;
 async function loadEvents({ append = false } = {}) {
   const seq = ++loadSeq;
   const page = append ? state.page + 1 : 1;
+  if (!append) loadFeatured();
   if (!append && !state.events.length) $("eventGrid").innerHTML = Array.from({ length: 6 }, () => '<div class="skeleton"></div>').join("");
   try {
     const data = await api(`/events?${buildQuery(page)}`);
@@ -450,6 +473,21 @@ async function loadEvents({ append = false } = {}) {
     }
   }
   renderEvents();
+}
+
+async function loadFeatured() {
+  const f = state.filters;
+  const box = $("featuredBox");
+  if (f.q || f.category || f.when || f.price || f.savedOnly || !navigator.onLine) return box.classList.add("hidden");
+  try {
+    const p = new URLSearchParams({ featured: 1, limit: 4 });
+    if (state.city) p.set("city", state.city);
+    const { events } = await api(`/events?${p}`);
+    box.classList.toggle("hidden", !events.length);
+    $("featuredGrid").innerHTML = events.map(eventCard).join("");
+  } catch {
+    box.classList.add("hidden");
+  }
 }
 
 function renderEvents() {
@@ -578,6 +616,8 @@ const detail = { ev: null, qty: 1 };
 
 async function showEvent(id) {
   const box = $("eventDetail");
+  if (detail.promo && detail.promo.eventId !== id) detail.promo = null;
+  if (extrasFor !== id) extrasFor = null;
   const cached = state.events.find((e) => e.id === id);
   if (cached) {
     detail.ev = cached;
@@ -593,6 +633,7 @@ async function showEvent(id) {
   }
 }
 
+const unitPrice = (ev) => (detail.promo && detail.promo.eventId === ev.id ? Math.round((ev.price * (100 - detail.promo.percentOff)) / 100) : Number(ev.price));
 function bookingCard(ev) {
   const s = seatInfo(ev);
   const myWait = state.waitlist.find((w) => w.eventId === ev.id);
@@ -630,14 +671,21 @@ function bookingCard(ev) {
       <button type="button" data-qty="1" aria-label="One more" ${detail.qty >= max ? "disabled" : ""}>+</button></div>
     </div>
     ${
-      free
+      free || unitPrice(ev) === 0
         ? ""
         : `<div class="field"><label for="cardNumber">Card number <span class="muted">(sandbox)</span></label>
       <input id="cardNumber" type="text" inputmode="numeric" autocomplete="off" value="${escapeHtml(detail.card || "4242 4242 4242 4242")}" />
       <small class="hint">Test card — no real money. 4000 0000 0000 0002 is declined.</small></div>`
     }
-    <div class="total-row"><span>Total</span><span>${escapeHtml(priceLabel(ev.price * detail.qty))}</span></div>
-    <button id="payBtn" class="btn btn-primary btn-block" type="button">${free ? "Get free tickets" : "Book now"}</button>
+    ${
+      free
+        ? ""
+        : detail.promo
+          ? `<div class="promo-applied"><span><strong>${escapeHtml(detail.promo.code)}</strong> · ${detail.promo.percentOff}% off</span><button class="link-btn" type="button" data-promo-remove>Remove</button></div>`
+          : `<div class="field"><span class="label">Promo code</span><div class="promo-row"><input id="promoInput" type="text" maxlength="20" placeholder="Have a code?" aria-label="Promo code" autocapitalize="characters" /><button class="btn btn-ghost btn-sm" type="button" data-promo-apply>Apply</button></div></div>`
+    }
+    <div class="total-row"><span>Total</span><span>${detail.promo ? `<span class="strike">${escapeHtml(pkr(ev.price * detail.qty))}</span>` : ""}${escapeHtml(priceLabel(unitPrice(ev) * detail.qty))}</span></div>
+    <button id="payBtn" class="btn btn-primary btn-block" type="button">${free || unitPrice(ev) === 0 ? "Get free tickets" : "Book now"}</button>
     <p class="small muted center" style="margin:0">Instant e-ticket with a live QR that works offline.</p>
   </div>`;
 }
@@ -663,7 +711,7 @@ function renderEventDetail() {
         <div class="facts">
           <div class="fact"><div class="fact-ico">${svg(ICON.cal)}</div><div><strong>${escapeHtml(when)}</strong><span>${escapeHtml(time)}</span></div></div>
           <div class="fact"><div class="fact-ico">${svg(ICON.pin)}</div><div><strong>${escapeHtml(ev.venue)}</strong><span>${escapeHtml([ev.area, ev.city].filter(Boolean).join(", "))} · <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}" target="_blank" rel="noopener">Open in Maps</a></span></div></div>
-          ${ev.organiserName ? `<div class="fact"><div class="fact-ico">${svg(ICON.user)}</div><div><strong>Announced by ${escapeHtml(ev.organiserName)}</strong><span>PulsePass announcer</span></div></div>` : ""}
+          ${ev.organiserName ? `<div class="fact"><div class="fact-ico">${svg(ICON.user)}</div><div><strong>Announced by <a href="#/organiser/${ev.organiserId}">${escapeHtml(ev.organiserName)}</a></strong><span>See all their events</span></div></div>` : ""}
         </div>
         <h2>About this event</h2>
         <p class="about">${escapeHtml(ev.description || "The announcer hasn't added a description yet.")}</p>
@@ -671,15 +719,57 @@ function renderEventDetail() {
           <button class="btn btn-ghost btn-sm" type="button" data-share>${svg(ICON.share)} Share</button>
           <button class="btn btn-ghost btn-sm" type="button" data-save="${ev.id}" aria-pressed="${saved}">${svg(ICON.heart)}<span data-label> ${saved ? "Saved" : "Save"}</span></button>
           ${ev.startsAt ? `<button class="btn btn-ghost btn-sm" type="button" data-ics-event>${svg(ICON.cal)} Add to calendar</button>` : ""}
-          ${canEdit ? `<a class="btn btn-secondary btn-sm" href="#/host/edit/${ev.id}">Edit event</a>` : ""}
+          ${canEdit ? `<a class="btn btn-secondary btn-sm" href="#/host/edit/${ev.id}">Edit event</a> <button class="btn btn-secondary btn-sm" type="button" data-manage="${ev.id}">Message guests &amp; promo codes</button>` : ""}
+          ${isAdmin() ? `<button class="btn btn-ghost btn-sm" type="button" data-feature="${ev.featured ? 0 : 1}">${ev.featured ? "Remove from Featured" : "Feature on homepage"}</button>` : ""}
         </div>
+        <div id="eventUpdates"></div>
       </div>
       <aside id="bookingBox">${bookingCard(ev)}</aside>
+    </div>
+    <div id="similarBox" class="similar hidden">
+      <div class="section-head"><h2>You might also like</h2></div>
+      <div id="similarGrid" class="event-grid"></div>
     </div>`;
+  loadEventExtras(ev);
+}
+
+$("eventDetail").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.id === "promoInput") {
+    e.preventDefault();
+    $("eventDetail").querySelector("[data-promo-apply]")?.click();
+  }
+});
+let extrasFor = null;
+async function loadEventExtras(ev) {
+  if (extrasFor === ev.id && $("eventUpdates").dataset.html) {
+    $("eventUpdates").innerHTML = $("eventUpdates").dataset.html;
+    $("similarGrid").innerHTML = $("similarGrid").dataset.html || "";
+    $("similarBox").classList.toggle("hidden", !$("similarGrid").dataset.html);
+    return;
+  }
+  extrasFor = ev.id;
+  try {
+    const p = new URLSearchParams({ category: catOf(ev.category), exclude: ev.id, limit: 4 });
+    const [{ updates }, sim] = await Promise.all([api(`/events/${ev.id}/updates`), api(`/events?${p}`)]);
+    let similar = sim.events;
+    if (similar.length < 4) {
+      const more = await api(`/events?${new URLSearchParams({ city: ev.city, exclude: ev.id, limit: 8, sort: "popular" })}`);
+      similar = similar.concat(more.events.filter((x) => !similar.some((y) => y.id === x.id))).slice(0, 4);
+    }
+    if (detail.ev?.id !== ev.id) return;
+    const uh = updates.length
+      ? `<h2 style="margin-top:28px">Updates from the announcer</h2><div class="updates">${updates.map((u) => `<div class="update"><time>${escapeHtml(fmtDate(u.createdAt))}</time><p>${escapeHtml(u.message)}</p></div>`).join("")}</div>`
+      : "";
+    const sh = similar.map(eventCard).join("");
+    $("eventUpdates").innerHTML = $("eventUpdates").dataset.html = uh;
+    $("similarGrid").innerHTML = $("similarGrid").dataset.html = sh;
+    $("similarBox").classList.toggle("hidden", !sh);
+  } catch {}
 }
 
 $("eventDetail").addEventListener("input", (e) => {
   if (e.target.id === "cardNumber") detail.card = e.target.value;
+
 });
 $("eventDetail").addEventListener("click", (e) => {
   const ev = detail.ev;
@@ -690,6 +780,32 @@ $("eventDetail").addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest("#payBtn")) return book();
+  const apply = e.target.closest("[data-promo-apply]");
+  if (apply)
+    return busy(apply, async () => {
+      const code = $("promoInput").value.trim();
+      if (!code) throw new Error("Type a promo code first.");
+      const r = await api(`/events/${ev.id}/promo-check`, { method: "POST", body: { code } });
+      detail.promo = { ...r, eventId: ev.id };
+      $("bookingBox").innerHTML = bookingCard(ev);
+      toast(`${r.percentOff}% off applied.`, "success");
+    });
+  if (e.target.closest("[data-promo-remove]")) {
+    detail.promo = null;
+    $("bookingBox").innerHTML = bookingCard(ev);
+    return;
+  }
+  const feat = e.target.closest("[data-feature]");
+  if (feat)
+    return busy(feat, async () => {
+      const r = await api(`/admin/events/${ev.id}`, { method: "PATCH", body: { featured: feat.dataset.feature === "1" } });
+      detail.ev = { ...ev, featured: r.featured };
+      toast(r.featured ? "Now featured on the homepage." : "Removed from Featured.", "success");
+      state.staleEvents = true;
+      renderEventDetail();
+    });
+  const manage = e.target.closest("[data-manage]");
+  if (manage) return openManage(ev.id, ev.title);
   const join = e.target.closest("[data-join-wait]");
   if (join) return requireLogin("Sign in to join the waitlist.", () => busy(join, () => joinWaitlist(ev.id)));
   const leave = e.target.closest("[data-leave-wait]");
@@ -702,11 +818,13 @@ $("eventDetail").addEventListener("click", (e) => {
 
 function requireLogin(reason, fn) {
   if (state.user) return fn();
+  const before = location.hash;
   openAuth({
     reason,
     then: async () => {
-      render(true);
+      // Continue the action first (the page is still showing), then refresh for the signed-in view.
       await fn();
+      if (location.hash === before) render(true);
     },
   });
 }
@@ -717,21 +835,27 @@ function book() {
     busy($("payBtn"), async () => {
       const data = await api("/orders", {
         method: "POST",
-        body: { eventId: ev.id, qty: detail.qty, cardNumber: ($("cardNumber")?.value || "").replace(/\s+/g, "") },
+        body: {
+          eventId: ev.id,
+          qty: detail.qty,
+          cardNumber: ($("cardNumber")?.value || "").replace(/\s+/g, ""),
+          ...(detail.promo?.eventId === ev.id ? { promoCode: detail.promo.code } : {}),
+        },
       });
       toast(`Booked! ${data.tickets.length} ticket${data.tickets.length > 1 ? "s" : ""}${data.total ? ` · ${pkr(data.total)}` : ""}`, "success");
       state.staleEvents = true;
       state.waitlist = state.waitlist.filter((w) => w.eventId !== ev.id);
       renderOfferBanner();
       detail.qty = 1;
+      detail.promo = null;
       location.hash = `#/tickets/${data.tickets[0].id}`;
     })
   );
 }
 
 async function shareEvent(ev) {
-  const url = `${location.origin}/#/event/${ev.id}`;
-  const text = `${ev.title} — ${fmtDate(ev.startsAt)} at ${ev.venue}, ${ev.city}`;
+  const url = ev.url || `${location.origin}/#/event/${ev.id}`;
+  const text = ev.startsAt ? `${ev.title} — ${fmtDate(ev.startsAt)} at ${ev.venue}, ${ev.city}` : `${ev.title} — events in ${ev.city} on PulsePass`;
   if (navigator.share) {
     try {
       await navigator.share({ title: ev.title, text, url });
@@ -745,6 +869,34 @@ async function shareEvent(ev) {
     toast("Link copied — paste it anywhere to share.", "success");
   } catch {
     prompt("Copy this link:", url);
+  }
+}
+
+// ---------- announcer profile ----------
+async function showOrganiser(id) {
+  const box = $("organiserDetail");
+  box.innerHTML = '<div class="skeleton" style="height:160px"></div>';
+  try {
+    const { organiser: o, stats, events } = await api(`/organisers/${id}`);
+    document.title = `${o.name} · PulsePass`;
+    box.innerHTML = `<a class="back-link" href="#/">${svg(ICON.back)} All events</a>
+      <div class="org-head"><div class="org-avatar">${escapeHtml(initials(o.name))}</div>
+        <div><p class="eyebrow">Announcer</p><h1 style="margin:0 0 6px">${escapeHtml(o.name)}</h1>
+          <div class="org-stats">
+            <span><strong>${stats.events}</strong>events</span>
+            <span><strong>${Number(stats.guests).toLocaleString()}</strong>tickets sold</span>
+            ${stats.rating ? `<span><strong><span class="stars">★</span> ${stats.rating}</strong>${stats.reviews} verified review${stats.reviews === 1 ? "" : "s"}</span>` : ""}
+            <span><strong>${escapeHtml(fmt(o.since, { month: "short", year: "numeric" }))}</strong>on PulsePass since</span>
+          </div></div>
+        <button class="btn btn-ghost btn-sm" type="button" data-share-org style="margin-left:auto">${svg(ICON.share)} Share profile</button>
+      </div>
+      <div class="section-head"><h2>Upcoming events</h2></div>
+      <div class="event-grid">${events.length ? events.map(eventCard).join("") : '<div class="card empty-state" style="grid-column:1/-1"><p>No upcoming events right now.</p></div>'}</div>`;
+    box.querySelector("[data-share-org]").addEventListener("click", () =>
+      shareEvent({ id: null, title: o.name, startsAt: null, venue: "PulsePass announcer", city: "Islamabad & Rawalpindi", url: `${location.origin}/#/organiser/${o.id}` })
+    );
+  } catch (err) {
+    box.innerHTML = `<a class="back-link" href="#/">${svg(ICON.back)} All events</a><div class="card empty-state"><h2>Announcer not found</h2><p>${escapeHtml(err.message)}</p></div>`;
   }
 }
 
@@ -1169,6 +1321,7 @@ async function loadHostStats() {
               <td>${e.checkins}</td>
               <td><div class="row-actions">
                 ${e.status === "active" ? `<a class="btn btn-ghost btn-sm" href="#/host/edit/${e.id}">Edit</a>` : ""}
+                ${e.status === "active" ? `<button class="btn btn-secondary btn-sm" type="button" data-manage="${e.id}">Message &amp; promos</button>` : ""}
                 <button class="btn btn-ghost btn-sm" type="button" data-csv="${e.id}">Guest list</button>
                 ${e.status === "active" && !ended ? `<button class="btn btn-danger-ghost btn-sm" type="button" data-cancel-event="${e.id}">Cancel</button>` : ""}
               </div></td></tr>`;
@@ -1181,6 +1334,11 @@ async function loadHostStats() {
 }
 
 $("hostEvents").addEventListener("click", (e) => {
+  const manage = e.target.closest("[data-manage]");
+  if (manage) {
+    const ev = state.hostEvents.find((x) => x.id === Number(manage.dataset.manage));
+    return openManage(ev.id, ev.title);
+  }
   const csv = e.target.closest("[data-csv]");
   if (csv)
     return busy(csv, async () => {
@@ -1200,6 +1358,74 @@ $("hostEvents").addEventListener("click", (e) => {
       loadHostStats();
     });
   }
+});
+
+// manage dialog: guest updates + promo codes
+let managing = null;
+async function openManage(id, title) {
+  managing = id;
+  $("manageTitle").textContent = title;
+  $("updatesList").innerHTML = $("promoList").innerHTML = '<p class="muted small">Loading…</p>';
+  $("manageDialog").showModal();
+  await Promise.all([loadManageUpdates(), loadPromos()]);
+}
+async function loadManageUpdates() {
+  try {
+    const { updates } = await api(`/events/${managing}/updates`);
+    $("updatesList").innerHTML = updates.length
+      ? updates.map((u) => `<div class="update"><time>${escapeHtml(fmtDate(u.createdAt))}</time><p>${escapeHtml(u.message)}</p></div>`).join("")
+      : '<p class="muted small">No updates sent yet.</p>';
+  } catch (err) {
+    $("updatesList").innerHTML = `<p class="muted small">${escapeHtml(err.message)}</p>`;
+  }
+}
+async function loadPromos() {
+  try {
+    const { promos } = await api(`/events/${managing}/promos`);
+    $("promoList").innerHTML = promos.length
+      ? promos
+          .map(
+            (p) => `<div class="promo-item"><span><code>${escapeHtml(p.code)}</code> &nbsp;${p.percentOff}% off</span>
+              <span class="muted small">${p.used}${p.maxUses ? ` / ${p.maxUses}` : ""} used</span>
+              <button class="btn btn-danger-ghost btn-sm" type="button" data-del-promo="${p.id}">Delete</button></div>`
+          )
+          .join("")
+      : '<p class="muted small">No promo codes yet.</p>';
+  } catch (err) {
+    $("promoList").innerHTML = `<p class="muted small">${escapeHtml(err.message)}</p>`;
+  }
+}
+$("updateForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  busy($("updateForm").querySelector("button"), async () => {
+    const { reached } = await api(`/events/${managing}/updates`, { method: "POST", body: { message: $("updateMsg").value } });
+    $("updateMsg").value = "";
+    toast(`Update sent to ${reached} guest${reached === 1 ? "" : "s"}.`, "success");
+    extrasFor = null;
+    await loadManageUpdates();
+    if (state.route.name === "event" && detail.ev?.id === managing) loadEventExtras(detail.ev);
+  });
+});
+$("promoForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  busy($("promoForm").querySelector("button"), async () => {
+    const { promo } = await api(`/events/${managing}/promos`, {
+      method: "POST",
+      body: { code: $("promoCode").value, percentOff: Number($("promoPct").value), maxUses: $("promoMax").value ? Number($("promoMax").value) : null },
+    });
+    $("promoCode").value = "";
+    $("promoMax").value = "";
+    toast(`Code ${promo.code} is live.`, "success");
+    await loadPromos();
+  });
+});
+$("promoList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-del-promo]");
+  if (!b || !confirm("Delete this promo code?")) return;
+  busy(b, async () => {
+    await api(`/events/${managing}/promos/${b.dataset.delPromo}`, { method: "DELETE" });
+    await loadPromos();
+  });
 });
 
 // event form
@@ -1254,6 +1480,7 @@ async function openEventForm(id) {
   $("fPrice").value = ev ? ev.price : 1000;
   $("fLimit").value = ev ? ev.limit : 100;
   $("fDesc").value = ev?.description || "";
+  $("fImage").value = ev?.imageUrl || ev?.image_url || "";
   setFormCity(ev?.city || state.city || "Islamabad");
   if (!id) $("fTitle").focus();
 }
@@ -1275,13 +1502,14 @@ function formBody() {
     price: Math.round(Number($("fPrice").value) || 0),
     limit: Math.round(Number($("fLimit").value) || 0),
     description: $("fDesc").value.trim(),
+    imageUrl: $("fImage").value.trim(),
   };
 }
 
 function renderPreview() {
   const b = formBody();
   const seats = Math.max(1, b.limit);
-  $("eventPreview").innerHTML = eventCard({ id: 0, title: b.title || "Your event name", category: b.category, city: b.city, area: b.area, venue: b.venue || "Venue", startsAt: b.startsAt, price: b.price, limit: seats, sold: 0, seatsLeft: seats });
+  $("eventPreview").innerHTML = eventCard({ id: 0, imageUrl: b.imageUrl, title: b.title || "Your event name", category: b.category, city: b.city, area: b.area, venue: b.venue || "Venue", startsAt: b.startsAt, price: b.price, limit: seats, sold: 0, seatsLeft: seats });
 }
 $("eventForm").addEventListener("input", renderPreview);
 $("eventForm").addEventListener("change", renderPreview);
@@ -1446,6 +1674,62 @@ $("usersTable").addEventListener("click", (e) => {
   }
 });
 
+// ---------- notifications ----------
+async function loadNotifications() {
+  if (!state.user || !navigator.onLine) return;
+  try {
+    const data = await api("/notifications");
+    const fresh = data.notifications.filter((n) => !n.read && !notifs.some((o) => o.id === n.id));
+    if (notifs.length && fresh.length) toast(fresh[0].title);
+    notifs = data.notifications;
+    $("notifCount").textContent = data.unread > 9 ? "9+" : data.unread;
+    $("notifCount").classList.toggle("hidden", !data.unread);
+    renderNotifs();
+    if (fresh.some((n) => n.kind === "waitlist" || n.kind === "transfer" || n.kind === "cancelled")) {
+      loadWaitlist();
+      if (state.route.name === "tickets") loadTickets();
+    }
+  } catch {}
+}
+function renderNotifs() {
+  $("notifList").innerHTML = notifs.length
+    ? notifs
+        .map(
+          (n) => `<a class="notif ${n.read ? "" : "unread"}" href="${escapeHtml(n.link && n.link.startsWith("#/") ? n.link : "#/")}">
+            <span class="n-dot"></span><span><strong>${escapeHtml(n.title)}</strong>${n.body ? `<p>${escapeHtml(n.body)}</p>` : ""}<time>${escapeHtml(fmtDate(n.createdAt))}</time></span></a>`
+        )
+        .join("")
+    : '<div class="notif-empty">You\'re all caught up. Updates about your tickets and waitlists appear here.</div>';
+}
+function toggleNotifs(open) {
+  const panel = $("notifPanel");
+  const show = open ?? panel.classList.contains("hidden");
+  panel.classList.toggle("hidden", !show);
+  $("notifBtn").setAttribute("aria-expanded", show);
+  if (show && notifs.some((n) => !n.read)) {
+    api("/notifications/read", { method: "POST" }).catch(() => {});
+    $("notifCount").classList.add("hidden");
+    setTimeout(() => {
+      notifs = notifs.map((n) => ({ ...n, read: true }));
+      renderNotifs();
+    }, 1500);
+  }
+}
+$("notifBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleNotifs();
+});
+$("notifReadBtn").addEventListener("click", () => toggleNotifs(true));
+document.addEventListener("click", (e) => {
+  if (!$("notifPanel").classList.contains("hidden") && !e.target.closest(".notif-wrap")) toggleNotifs(false);
+  if (e.target.closest(".notif")) toggleNotifs(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("notifPanel").classList.contains("hidden")) toggleNotifs(false);
+});
+setInterval(() => !document.hidden && loadNotifications(), 30000);
+document.addEventListener("visibilitychange", () => !document.hidden && loadNotifications());
+
 // ---------- account ----------
 function renderAccount() {
   const u = state.user;
@@ -1538,6 +1822,7 @@ setInterval(() => {
       const roleChanged = user.role !== state.user?.role;
       setSession({ user });
       loadWaitlist();
+      loadNotifications();
       if (roleChanged) render(true);
     } catch {}
   }

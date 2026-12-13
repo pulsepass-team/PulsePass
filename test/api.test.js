@@ -1,6 +1,7 @@
 // Run with: npm test   (uses a throwaway in-memory database)
 // Set TEST_DATABASE_URL to run against a real (empty!) PostgreSQL database instead.
 process.env.PGLITE_DIR = "memory://";
+process.env.RATE_LIMIT = "off";
 delete process.env.POSTGRES_URL;
 if (process.env.TEST_DATABASE_URL) process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 else delete process.env.DATABASE_URL;
@@ -309,4 +310,99 @@ test("twin-city marketplace: browse, filters, paging, edit, cancel, CSV, free ev
   assert.equal((await call("/orders", { method: "POST", token: fan, body: { eventId: free, qty: 1 } })).status, 400);
   const stats = (await call("/stats/organiser", { token: h })).data;
   assert.equal(stats.events.find((e) => e.id === free).status, "cancelled");
+});
+
+test("v5: promo codes, notifications, announcer updates, profiles, featured, rate limits", async () => {
+  const host = await newUser("Promo Host", "promohost@test.com");
+  await call("/auth/request-organiser", { method: "POST", token: host });
+  const ev = (await call("/events", { method: "POST", token: host, body: { title: "Promo Gig", venue: "Hall", city: "Rawalpindi", startsAt: FUTURE, price: 2000, limit: 50, imageUrl: "https://example.com/cover.jpg" } })).data.id;
+  assert.equal((await call("/events", { method: "POST", token: host, body: { title: "Bad", venue: "x", city: "Islamabad", startsAt: FUTURE, price: 0, limit: 5, imageUrl: "javascript:alert(1)" } })).status, 400);
+
+  // promo codes: only the announcer manages them; usage is capped atomically
+  const guest = await newUser("Promo Guest", "promoguest@test.com");
+  assert.equal((await call(`/events/${ev}/promos`, { method: "POST", token: guest, body: { code: "X", percentOff: 10 } })).status, 403);
+  assert.equal((await call(`/events/${ev}/promos`, { method: "POST", token: host, body: { code: "ab", percentOff: 10 } })).status, 400);
+  const promo = await call(`/events/${ev}/promos`, { method: "POST", token: host, body: { code: "early25", percentOff: 25, maxUses: 3 } });
+  assert.equal(promo.status, 201);
+  assert.equal(promo.data.promo.code, "EARLY25");
+  assert.equal((await call(`/events/${ev}/promos`, { method: "POST", token: host, body: { code: "EARLY25", percentOff: 5 } })).status, 409);
+  const check = await call(`/events/${ev}/promo-check`, { method: "POST", body: { code: "early25" } });
+  assert.equal(check.data.unitPrice, 1500);
+  assert.equal((await call(`/events/${ev}/promo-check`, { method: "POST", body: { code: "NOPE" } })).status, 400);
+
+  const card = "4242424242424242";
+  const order = await call("/orders", { method: "POST", token: guest, body: { eventId: ev, qty: 2, cardNumber: card, promoCode: "early25" } });
+  assert.equal(order.status, 201);
+  assert.equal(order.data.total, 3000);
+  assert.equal(order.data.tickets[0].price, 1500);
+  // only 1 use left: an order for 2 must fail, and must not take seats
+  const tooMany = await call("/orders", { method: "POST", token: guest, body: { eventId: ev, qty: 2, cardNumber: card, promoCode: "EARLY25" } });
+  assert.equal(tooMany.status, 409);
+  const free = await call(`/events/${ev}/promos`, { method: "POST", token: host, body: { code: "VIPFREE", percentOff: 100 } });
+  assert.equal(free.status, 201);
+  const freeOrder = await call("/orders", { method: "POST", token: guest, body: { eventId: ev, qty: 1, promoCode: "VIPFREE" } });
+  assert.equal(freeOrder.status, 201, "100% code needs no card");
+  assert.equal(freeOrder.data.total, 0);
+  const promos = (await call(`/events/${ev}/promos`, { token: host })).data.promos;
+  assert.equal(promos.find((p) => p.code === "EARLY25").used, 2);
+  const detail = (await call(`/events/${ev}`)).data.event;
+  assert.equal(detail.sold, 3);
+  assert.equal(detail.imageUrl, "https://example.com/cover.jpg");
+
+  // announcer update -> ticket holders get a notification
+  assert.equal((await call(`/events/${ev}/updates`, { method: "POST", token: guest, body: { message: "hi" } })).status, 403);
+  const upd = await call(`/events/${ev}/updates`, { method: "POST", token: host, body: { message: "Gates open at 7 pm. Bring your ID." } });
+  assert.equal(upd.status, 201);
+  assert.equal(upd.data.reached, 1);
+  assert.equal((await call(`/events/${ev}/updates`)).data.updates[0].message, "Gates open at 7 pm. Bring your ID.");
+  let notes = (await call("/notifications", { token: guest })).data;
+  assert.equal(notes.unread, 1);
+  assert.match(notes.notifications[0].title, /Update: Promo Gig/);
+
+  // time change -> notification; transfer -> notification for receiver
+  await call(`/events/${ev}`, { method: "PATCH", token: host, body: { startsAt: new Date(Date.now() + 6 * 86400000).toISOString() } });
+  const friend = await newUser("Friend", "promofriend@test.com");
+  await call(`/tickets/${order.data.tickets[0].id}/transfer`, { method: "POST", token: guest, body: { email: "promofriend@test.com" } });
+  assert.match((await call("/notifications", { token: friend })).data.notifications[0].title, /sent you a ticket/);
+  notes = (await call("/notifications", { token: guest })).data;
+  assert.equal(notes.unread, 2);
+  await call("/notifications/read", { method: "POST", token: guest });
+  assert.equal((await call("/notifications", { token: guest })).data.unread, 0);
+
+  // cancel -> everyone notified
+  await call(`/events/${ev}/cancel`, { method: "POST", token: host });
+  assert.match((await call("/notifications", { token: friend })).data.notifications[0].title, /cancelled/);
+
+  // public announcer profile + organiser filter
+  const hostId = (await call("/auth/me", { token: host })).data.user.id;
+  const ev2 = (await call("/events", { method: "POST", token: host, body: { title: "Second Show", venue: "Hall", city: "Islamabad", startsAt: FUTURE, price: 0, limit: 5 } })).data.id;
+  const profile = await call(`/organisers/${hostId}`);
+  assert.equal(profile.status, 200);
+  assert.equal(profile.data.organiser.name, "Promo Host");
+  assert.deepEqual(profile.data.events.map((e) => e.id), [ev2]);
+  assert.equal((await call(`/organisers/${(await call("/auth/me", { token: guest })).data.user.id}`)).status, 404);
+  assert.deepEqual((await call(`/events?organiser=${hostId}`)).data.events.map((e) => e.id), [ev2]);
+  assert.ok(!(await call(`/events?city=Islamabad&exclude=${ev2}&limit=48`)).data.events.some((e) => e.id === ev2));
+
+  // featured: admin only
+  const admin = await adminToken();
+  assert.equal((await call(`/admin/events/${ev2}`, { method: "PATCH", token: host, body: { featured: true } })).status, 403);
+  assert.equal((await call(`/admin/events/${ev2}`, { method: "PATCH", token: admin, body: { featured: true } })).status, 200);
+  assert.deepEqual((await call("/events?featured=1")).data.events.map((e) => e.id), [ev2]);
+
+  // waitlist offer creates a notification (per-event waitlist processing)
+  const tiny = (await call("/events", { method: "POST", token: host, body: { title: "Tiny", venue: "Room", city: "Islamabad", startsAt: FUTURE, price: 0, limit: 1 } })).data.id;
+  const a = await newUser("A", "wa@test.com");
+  const b = await newUser("B", "wb@test.com");
+  const bought = await call("/orders", { method: "POST", token: a, body: { eventId: tiny, qty: 1 } });
+  assert.equal((await call(`/events/${tiny}/waitlist`, { method: "POST", token: b })).status, 201);
+  await call(`/tickets/${bought.data.tickets[0].id}/refund`, { method: "POST", token: a });
+  assert.match((await call("/notifications", { token: b })).data.notifications[0].title, /seat opened up/);
+
+  // rate limiting
+  process.env.RATE_LIMIT = "on";
+  let last;
+  for (let i = 0; i < 25; i++) last = await call(`/events/${ev2}/promo-check`, { method: "POST", body: { code: "NOPE" } });
+  assert.equal(last.status, 429);
+  process.env.RATE_LIMIT = "off";
 });

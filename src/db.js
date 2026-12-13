@@ -160,7 +160,15 @@ async function createBackend() {
   const dbUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (dbUrl) {
     const { Pool } = require("pg");
-    const pool = new Pool({ ...connectionOptions(dbUrl), max: Number(process.env.DB_POOL_MAX || 5) });
+    // Serverless (Vercel) runs many small copies of the API, each with its own pool: keep each pool
+    // small and close idle connections quickly so the database never runs out of connections.
+    // For high traffic on Supabase, use the "Transaction pooler" link (port 6543).
+    const pool = new Pool({
+      ...connectionOptions(dbUrl),
+      max: Number(process.env.DB_POOL_MAX || (process.env.VERCEL ? 3 : 10)),
+      idleTimeoutMillis: 10000,
+    });
+    pool.on("error", (err) => console.error("[db] idle client error:", err.message));
     return {
       kind: "postgres",
       query: (text, params) => pool.query(text, params),

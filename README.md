@@ -2,6 +2,32 @@
 
 A twin-city event marketplace: announcers publish events in Islamabad or Rawalpindi, anyone can browse them without an account, and people book tickets with live QR codes that work offline.
 
+## What's in v5
+
+**New features**
+- **Promo codes:** announcers create codes such as `EARLYBIRD` (1–100% off, with an optional usage limit). Buyers apply them at checkout, and a 100% code needs no card. Usage is capped atomically, so a code can never be over-used. The guest-list CSV shows which code each guest used.
+- **Notifications bell:** people get notified about seats opening up on a waitlist, received tickets, event time or venue changes, cancellations, and messages from the announcer.
+- **Message your guests:** announcers post updates ("Gates open at 7 pm") that reach every ticket holder and appear on the event page.
+- **Announcer profiles** (`#/organiser/:id`): name, events, tickets sold, average rating, and upcoming events.
+- **Featured events:** admins feature events in a strip on the homepage.
+- **"You might also like":** similar events on every event page.
+- **Cover images:** announcers can paste an https image link.
+
+**Scalability**
+- Waitlist processing is locked **per event** (it was site-wide), so a busy event never slows down purchases for other events.
+- The database pool is small and closes idle connections on Vercel (`DB_POOL_MAX`, default 3 per instance). For heavy traffic on Supabase, use the **Transaction pooler** connection string (port 6543).
+- Per-IP rate limits:
+  - logins and sign-ups: 30 per minute
+  - other writes: 120 per minute
+  - reads: 600 per minute
+  - promo-code checks: 20 per minute
+  - Set `RATE_LIMIT=off` to disable them.
+- Public lists are cached by Vercel's CDN, and tickets in an order are inserted in a single query.
+- New indexes cover notifications, updates, featured events and ticket status.
+- Security headers are added (`nosniff`, frame blocking, referrer policy).
+
+New API routes: `POST /api/events/:id/promo-check`, `GET|POST /api/events/:id/promos`, `DELETE /api/events/:id/promos/:pid`, `GET|POST /api/events/:id/updates`, `GET /api/notifications`, `POST /api/notifications/read`, `GET /api/organisers/:id`, `PATCH /api/admin/events/:id` (featured). `GET /api/events` also accepts `featured=1`, `organiser=` and `exclude=`.
+
 ## What's in v4
 
 | For visitors | For announcers | For admins |
