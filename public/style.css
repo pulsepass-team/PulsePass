@@ -398,6 +398,18 @@ button:focus-visible, .tab:focus-visible { outline: 2px solid var(--neon-cyan); 
 .toast.leaving { opacity: 0; transform: translateY(8px); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
+.setup-banner {
+  max-width: 640px;
+  width: 100%;
+  margin: 20px auto 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--neon-pink);
+  background: black;
+  color: hotpink;
+  box-shadow: 0 0 14px deeppink;
+}
+.setup-banner strong { color: white; }
 .pw-wrap { position: relative; }
 .pw-wrap input { padding-right: 64px; }
 .pw-toggle {

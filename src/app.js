@@ -49,7 +49,22 @@ async function logFraud(message, ticketId = null) {
 app.get(
   "/api/health",
   route(async (_req, res) => {
-    await db.query("SELECT 1");
+    // Reports what is wrong with the setup in plain words (no secrets), so problems on Vercel
+    // can be fixed without reading server logs. The login page shows this too.
+    const missing = ["JWT_SECRET", "QR_SECRET"].filter((k) => !process.env[k]);
+    if (missing.length && (process.env.VERCEL || process.env.NODE_ENV === "production")) {
+      return res.status(503).json({
+        ok: false,
+        problem: `${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} not set`,
+        fix: "Add it in Vercel → Settings → Environment Variables (Production), then Redeploy.",
+      });
+    }
+    try {
+      await db.query("SELECT 1");
+    } catch (err) {
+      console.error("[health]", err);
+      return res.status(503).json({ ok: false, ...db.diagnose(err) });
+    }
     res.json({ ok: true });
   })
 );
@@ -485,6 +500,11 @@ app.use((err, _req, res, _next) => {
   if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
   if (err.type === "entity.parse.failed") return res.status(400).json({ error: "Invalid JSON body." });
   console.error(err);
+  // Setup problems (database / secrets) get a clear message; everything else stays generic.
+  const d = db.diagnose(err);
+  if (!d.problem.startsWith("Database error")) {
+    return res.status(503).json({ error: `Server setup problem: ${d.problem}. ${d.fix}` });
+  }
   res.status(500).json({ error: "Something went wrong on the server." });
 });
 

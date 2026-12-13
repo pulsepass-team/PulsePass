@@ -640,6 +640,22 @@ setInterval(() => {
 }, 10000);
 
 // ---------- Init ----------
+// If the server is misconfigured (database / secrets), say so plainly instead of failing every login.
+async function checkSetup() {
+  const banner = $("setupBanner");
+  try {
+    const res = await fetch("/api/health");
+    const data = await res.json().catch(() => null);
+    if (!data) throw new Error(`The server answered with status ${res.status} instead of the app's API.`);
+    if (data.ok) return banner.classList.add("hidden");
+    banner.innerHTML = `<strong>The site can't log anyone in yet — server setup problem:</strong><br>${escapeHtml(data.problem)}.<br><br><strong>How to fix:</strong> ${escapeHtml(data.fix)}`;
+  } catch (err) {
+    banner.innerHTML = `<strong>Can't reach the PulsePass server.</strong><br>${escapeHtml(err.message)}<br>Open the site from its Vercel link (not GitHub Pages).`;
+  }
+  banner.classList.remove("hidden");
+}
+checkSetup();
+
 (async function init() {
   if (state.token) {
     try {

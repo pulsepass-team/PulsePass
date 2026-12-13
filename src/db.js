@@ -59,6 +59,13 @@ async function createBackend() {
     };
   }
 
+  if (process.env.VERCEL) {
+    // Each Vercel instance would get its own empty in-memory database, so accounts would
+    // "disappear" between requests. Refuse clearly instead.
+    const err = new Error("No database is configured on Vercel.");
+    err.code = "NO_DATABASE_URL";
+    throw err;
+  }
   const { PGlite } = await import("@electric-sql/pglite");
   const dataDir = process.env.PGLITE_DIR || (process.env.VERCEL ? undefined : path.join(process.cwd(), ".data"));
   if (process.env.VERCEL) {
@@ -154,7 +161,42 @@ function ready() {
   return readyPromise;
 }
 
+// Turns a startup/connection error into a plain-language explanation that is safe to show
+// (never includes the password or the full connection string).
+function diagnose(err) {
+  const code = err && err.code;
+  const msg = String((err && err.message) || "");
+  let host = "";
+  try {
+    host = new URL(process.env.DATABASE_URL || process.env.POSTGRES_URL || "").hostname;
+  } catch {}
+  const isSupabaseDirect = /^db\.[a-z0-9]+\.supabase\.co$/.test(host);
+
+  if (code === "NO_DATABASE_URL")
+    return { problem: "DATABASE_URL is not set", fix: "In Vercel → Settings → Environment Variables, add DATABASE_URL (the Supabase Transaction pooler link) for the Production environment, then Redeploy." };
+  if (/must be set in production/.test(msg))
+    return { problem: msg, fix: "Add the missing variable in Vercel → Settings → Environment Variables (Production), then Redeploy." };
+  if (/not a valid URL/.test(msg))
+    return { problem: "DATABASE_URL is not a valid link", fix: "Your database password probably contains symbols like @ # / ?. Reset it in Supabase to letters and numbers only, update DATABASE_URL, then Redeploy." };
+  if (isSupabaseDirect)
+    return { problem: `DATABASE_URL uses Supabase's direct connection (${host}), which Vercel cannot reach`, fix: "In Supabase click Connect → Transaction pooler, copy that link (port 6543, host ...pooler.supabase.com), put your password in it, update DATABASE_URL, then Redeploy." };
+  if (code === "28P01" || /password authentication failed/i.test(msg))
+    return { problem: "Wrong database password in DATABASE_URL", fix: "Reset the password in Supabase → Project Settings → Database (letters and numbers only), put it in DATABASE_URL in place of [YOUR-PASSWORD], then Redeploy." };
+  if (/tenant or user not found/i.test(msg))
+    return { problem: "Supabase does not recognise the user name in DATABASE_URL", fix: "Copy the Transaction pooler link from Supabase → Connect again. The user name must look like postgres.abcdefghijk (with the dot and project id)." };
+  if (["ENOTFOUND", "EAI_AGAIN"].includes(code))
+    return { problem: `Database host not found (${host || "unknown"})`, fix: "Copy the Transaction pooler link from Supabase → Connect again. If the project is paused, click Restore in Supabase." };
+  if (["ETIMEDOUT", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH"].includes(code) || /timeout/i.test(msg))
+    return { problem: `Cannot reach the database (${host || "unknown"})`, fix: "Use the Supabase Transaction pooler link (port 6543). If the project is paused, click Restore in Supabase." };
+  if (code === "3D000")
+    return { problem: "The database name at the end of DATABASE_URL does not exist", fix: "It should end with /postgres for Supabase." };
+  if (/certificate/i.test(msg))
+    return { problem: "SSL certificate problem", fix: "Remove DB_SSL from Vercel's environment variables (or set it to empty), then Redeploy." };
+  return { problem: `Database error${code ? ` (${code})` : ""}: ${msg.replace(/postgres(ql)?:\/\/\S+/gi, "[link hidden]").slice(0, 160)}`, fix: "Check DATABASE_URL in Vercel and that the Supabase project is running." };
+}
+
 module.exports = {
+  diagnose,
   ready,
   query: async (text, params) => (await ready()).query(text, params),
   tx: async (fn) => (await ready()).tx(fn),
