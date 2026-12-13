@@ -25,7 +25,7 @@ pulsepass/
 
 | Before (frontend only) | Now |
 |---|---|
-| Data lived in JS arrays, lost on refresh | Stored in PostgreSQL |
+| Data lived in JS arrays, lost on refresh | Stored in PostgreSQL (Supabase, Neon or your own) |
 | Anyone could pick "Admin" from a dropdown | Real accounts (email + password, hashed with bcrypt). Roles: attendee, organiser, admin |
 | QR = `TKT-1001\|slot\|PULSE`, anyone could fake one | QR is signed by the server (HMAC). Fakes and old screenshots are rejected |
 | Two buyers at once could oversell | Seats are reserved in one database statement, so overselling can't happen |
@@ -65,18 +65,39 @@ pulsepass/
 
 ## Step 2 — Create the online database (free)
 
-Use **Neon** (free PostgreSQL that works well with Vercel):
+Pick **one**: Supabase (2A) or Neon (2B). The app works the same with either.
 
-1. Sign up at https://neon.tech → **Create project** (pick the region closest to you, e.g. Singapore or Frankfurt).
-2. On the dashboard click **Connect** and copy the connection string. It looks like:
+### 2A — Supabase
+
+1. Go to https://supabase.com → **Start your project** → sign in with GitHub.
+2. **New project**:
+   - Organization: your own (create one if asked), Free plan.
+   - Project name: `pulsepass`
+   - Database password: click **Generate a password**, or type one with **letters and numbers only** (symbols like `@ # / ?` break the connection link). **Save it somewhere**, you need it in a moment.
+   - Region: the closest to your users (for Pakistan: *South Asia (Mumbai)*).
+   - Click **Create new project** and wait 1–2 minutes.
+3. Click the **Connect** button at the top of the project page.
+4. Choose **Transaction pooler** (this is the one for Vercel, because Vercel runs the app as short-lived serverless functions). Copy the string. It looks like:
+   `postgresql://postgres.abcdefghijk:[YOUR-PASSWORD]@aws-0-ap-south-1.pooler.supabase.com:6543/postgres`
+5. Replace `[YOUR-PASSWORD]` (including the brackets) with your database password. This whole line is your `DATABASE_URL`.
+
+You don't need to create tables. When the app starts it creates them, the admin account and 2 demo events. After your first visit you'll see them in Supabase → **Table Editor**.
+
+> Security: the tables are created with **Row Level Security enabled**, so Supabase's public API keys can't read them (for example password hashes). The app connects directly as the database owner, so it isn't affected. If Supabase shows "RLS enabled, no policies", that is expected. Don't add policies and don't disable it.
+
+> Free Supabase projects **pause after 7 days without activity**. If the site shows database errors, open the Supabase dashboard and click **Restore project**.
+
+### 2B — Neon
+
+1. Sign up at https://neon.tech → **Create project** (pick the closest region).
+2. On the dashboard click **Connect** and copy the **pooled** connection string. It looks like:
    `postgresql://user:password@ep-xxxx-pooler.region.aws.neon.tech/neondb?sslmode=require`
-3. Keep it secret. It's your database password.
 
-You don't need to create any tables. The app creates them, the admin account and 2 demo events the first time it starts.
-
-> Alternatives: Supabase (Project Settings → Database → connection string) or Railway's PostgreSQL. Any PostgreSQL URL works.
+Keep the connection string secret. It contains your database password.
 
 ## Step 3 — Put the code on GitHub
+
+> Already done: the code is at https://github.com/pulsepass-team/PulsePass. These steps are for a fresh repository.
 
 1. Create a free account at https://github.com, then **New repository** → name it `pulsepass` → **Create** (leave "Add README" unchecked).
 2. In the `pulsepass` folder:
@@ -105,7 +126,7 @@ You don't need to create any tables. The app creates them, the admin account and
 
    | Name | Value |
    |---|---|
-   | `DATABASE_URL` | the Neon connection string from Step 2 |
+   | `DATABASE_URL` | the Supabase or Neon connection string from Step 2 |
    | `JWT_SECRET` | a long random string (see below) |
    | `QR_SECRET` | a *different* long random string |
    | `ADMIN_EMAIL` | your admin email |
@@ -120,7 +141,17 @@ You don't need to create any tables. The app creates them, the admin account and
 
 From now on, every `git push` to `main` redeploys the site automatically.
 
-> **Tip:** Vercel can also create the database for you: Project → **Storage** → **Create Database → Neon**. It adds the database URL to your environment variables. If it's named differently (e.g. `POSTGRES_URL`), add a `DATABASE_URL` variable with the same value.
+> **Tip:** Vercel can also create the database for you: Project → **Storage** → **Create Database** → **Supabase** or **Neon**. It adds a `POSTGRES_URL` variable, which the app also reads, so you can skip `DATABASE_URL`. Redeploy after connecting it.
+
+### If something goes wrong
+| What you see | Fix |
+|---|---|
+| `/api/health` shows an error, Vercel **Logs** say `password authentication failed` | Wrong password in `DATABASE_URL`. Reset it in Supabase → Project Settings → Database, update the variable, then **Redeploy** |
+| Logs say `DATABASE_URL is not a valid URL` | Your password has symbols. Reset it to letters and numbers only |
+| Logs say `JWT_SECRET must be set in production` | Add `JWT_SECRET` and `QR_SECRET`, then Redeploy |
+| `ENOTFOUND` / `timeout` | Copy the **Transaction pooler** string again (port `6543`). Check the Supabase project isn't paused |
+| Changed an environment variable but nothing happened | Variables only apply to new deployments: **Deployments** → ⋯ → **Redeploy** |
+| Vercel can't see the repo when importing | Click **Adjust GitHub App Permissions** and give Vercel access to the `pulsepass-team` organisation (an org owner may have to approve) |
 
 > `ADMIN_EMAIL` / `ADMIN_PASSWORD` only take effect when the database is **empty** (first start). If you deployed with the defaults already, log in with `admin@pulsepass.local` / `admin12345` and change it in the database, or empty the tables.
 
@@ -139,7 +170,7 @@ sudo -u postgres psql -c "CREATE USER pulse WITH PASSWORD 'choose-a-password';"
 sudo -u postgres psql -c "CREATE DATABASE pulsepass OWNER pulse;"
 
 # 3. Get the code
-git clone https://github.com/YOUR-USERNAME/pulsepass.git && cd pulsepass
+git clone https://github.com/pulsepass-team/PulsePass.git && cd PulsePass
 npm ci --omit=dev
 cp .env.example .env
 nano .env    # DATABASE_URL=postgresql://pulse:choose-a-password@localhost:5432/pulsepass  + the secrets

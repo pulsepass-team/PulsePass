@@ -44,3 +44,11 @@ CREATE TABLE IF NOT EXISTS fraud_logs (
   ticket_id  TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Row Level Security ON with no policies: the public Supabase Data API (anon key) cannot read or
+-- change these tables (e.g. password hashes). This server connects as the table owner, which RLS
+-- does not restrict, so the app keeps working. Harmless on databases other than Supabase.
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fraud_logs ENABLE ROW LEVEL SECURITY;

@@ -1,6 +1,9 @@
 // Run with: npm test   (uses a throwaway in-memory database)
+// Set TEST_DATABASE_URL to run against a real (empty!) PostgreSQL database instead.
 process.env.PGLITE_DIR = "memory://";
-delete process.env.DATABASE_URL;
+delete process.env.POSTGRES_URL;
+if (process.env.TEST_DATABASE_URL) process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+else delete process.env.DATABASE_URL;
 const test = require("node:test");
 const assert = require("node:assert");
 const app = require("../src/app");
@@ -11,7 +14,10 @@ test.before(async () => {
   server = app.listen(0);
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
-test.after(() => server.close());
+test.after(() => {
+  server.close();
+  setTimeout(() => process.exit(process.exitCode || 0), 100).unref();
+});
 
 async function call(path, { method = "GET", body, token } = {}) {
   const res = await fetch(base + path, {

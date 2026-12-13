@@ -9,13 +9,35 @@ const SCHEMA = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8");
 let backend = null; // { query(text, params) -> {rows}, tx(fn) }
 let readyPromise = null;
 
+// Hosted databases (Supabase, Neon, ...) need SSL. Supabase signs its certificates with its own CA,
+// which Node does not know, so strict checking would fail with "self-signed certificate in certificate chain".
+// We keep the connection encrypted and skip the CA check. Local databases (VPS / your PC) use no SSL.
+// Override with DB_SSL=false (never use SSL) or DB_SSL=strict (encrypt and verify the certificate).
+function connectionOptions(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error(
+      "DATABASE_URL is not a valid URL. If your database password has symbols like @ # / ? %, " +
+        "reset it to letters and numbers only, or URL-encode it."
+    );
+  }
+  const isLocal = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+  url.searchParams.delete("sslmode"); // SSL is decided below, not by the URL
+  let ssl;
+  if (process.env.DB_SSL === "false" || (isLocal && process.env.DB_SSL !== "strict")) ssl = false;
+  else if (process.env.DB_SSL === "strict") ssl = { rejectUnauthorized: true };
+  else ssl = { rejectUnauthorized: false };
+  return { connectionString: url.toString(), ssl };
+}
+
 async function createBackend() {
-  if (process.env.DATABASE_URL) {
+  // POSTGRES_URL is what the Supabase / Neon integrations on Vercel create automatically.
+  const dbUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  if (dbUrl) {
     const { Pool } = require("pg");
-    const pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
-      max: Number(process.env.DB_POOL_MAX || 5),
-    });
+    const pool = new Pool({ ...connectionOptions(dbUrl), max: Number(process.env.DB_POOL_MAX || 5) });
     return {
       kind: "postgres",
       query: (text, params) => pool.query(text, params),
