@@ -2,6 +2,27 @@
 
 A twin-city event marketplace: announcers publish events in Islamabad or Rawalpindi, anyone can browse them without an account, and people book tickets with live QR codes that work offline.
 
+## What's in v6
+
+- **Campus section** (`#/campus`): 14 universities in Islamabad and Rawalpindi (NUST, QAU, COMSATS, FAST, Air, Bahria, IIUI, NUML, AIOU, Riphah, FJWU, Arid, RMU, Foundation). Each has its own page, map pin and list of upcoming events. Announcers mark an event as "Held at a university" in the event form.
+- **Messages** (`#/messages`):
+  - Anyone signed in can **ask the announcer** a question from an event page.
+  - Announcers can **message a university** about hosting or promoting an event.
+  - Conversations refresh every 4 seconds. Unread counts appear in the nav and in notifications.
+- **University representatives:** the admin picks a person in *Admin → People → Represents*. That person then receives and answers the university's messages, and the university shows "✓ Verified". Until a university has a representative, its messages go to the admins.
+- **Maps** (Leaflet with OpenStreetMap/CARTO tiles, free, no API key):
+  - Explore has a **Map view**, and **Nearest to me** sorting that shows the distance on every card.
+  - Each event page shows its exact pin, **Show my live location** (your position updates as you move), the distance and **Get directions**.
+  - Announcers set the pin by tapping the map, dragging it or using *Use my current location*. The pin must be inside Islamabad/Rawalpindi.
+- **Usability:** a *Recently viewed* row, the `/` key to jump to search, and a mobile bottom bar with Explore, Tickets, Campus, Inbox and Announce.
+- **New API:**
+  - `GET /api/events?campus=1|university=ID|sort=near&lat=&lng=`
+  - `GET /api/meta` (now includes universities and areas)
+  - `GET/POST /api/conversations`
+  - `GET /api/conversations/:id?after=`
+  - `POST /api/conversations/:id/messages`
+  - `PATCH /api/admin/users/:id {universityId}`
+
 ## What's in v5
 
 **New features**

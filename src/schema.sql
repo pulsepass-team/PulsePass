@@ -169,3 +169,52 @@ CREATE INDEX IF NOT EXISTS event_updates_event_idx ON event_updates(event_id, cr
 ALTER TABLE promo_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE event_updates ENABLE ROW LEVEL SECURITY;
+
+-- ---------- v6: universities, map locations, messaging ----------
+CREATE TABLE IF NOT EXISTS universities (
+  id SERIAL PRIMARY KEY,
+  short TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  city TEXT NOT NULL,
+  area TEXT NOT NULL DEFAULT '',
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION
+);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS university_id INTEGER REFERENCES universities(id) ON DELETE SET NULL;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS university_id INTEGER REFERENCES universities(id) ON DELETE SET NULL;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
+CREATE INDEX IF NOT EXISTS events_university_idx ON events(university_id);
+CREATE INDEX IF NOT EXISTS users_university_idx ON users(university_id);
+
+-- A conversation is between the person who started it and either one user (e.g. the announcer of
+-- an event) or a university (all of its verified representatives can answer).
+CREATE TABLE IF NOT EXISTS conversations (
+  id SERIAL PRIMARY KEY,
+  event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+  starter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  university_id INTEGER REFERENCES universities(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_message_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  starter_read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  recipient_read_at TIMESTAMPTZ NOT NULL DEFAULT 'epoch',
+  CHECK (recipient_id IS NOT NULL OR university_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS conversations_starter_idx ON conversations(starter_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS conversations_recipient_idx ON conversations(recipient_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS conversations_university_idx ON conversations(university_id, last_message_at DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id BIGSERIAL PRIMARY KEY,
+  conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  sender_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  body TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS messages_conversation_idx ON messages(conversation_id, id);
+
+ALTER TABLE universities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE conversations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;

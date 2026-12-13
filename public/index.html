@@ -26,6 +26,7 @@
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" defer></script>
+  <link rel="preconnect" href="https://basemaps.cartocdn.com" crossorigin />
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -39,7 +40,9 @@
 
       <nav class="nav-links" aria-label="Main">
         <a href="#/" data-nav="explore">Explore</a>
+        <a href="#/campus" data-nav="campus">Campus</a>
         <a href="#/tickets" data-nav="tickets">My tickets</a>
+        <a href="#/messages" data-nav="messages" class="nav-msg">Messages<span class="badge msg-badge hidden"></span></a>
         <a href="#/host" data-nav="host">Announce</a>
         <a href="#/admin" data-nav="admin" class="hidden" id="adminLink">Admin</a>
       </nav>
@@ -99,6 +102,11 @@
         <div id="featuredGrid" class="event-grid"></div>
       </div>
 
+      <div id="recentBox" class="recent hidden">
+        <div class="section-head"><h2>Recently viewed</h2><button class="link-btn" type="button" id="clearRecent">Clear</button></div>
+        <div id="recentRow" class="recent-row"></div>
+      </div>
+
       <div class="chip-row" id="categoryChips" role="toolbar" aria-label="Categories"></div>
 
       <div class="filter-bar">
@@ -127,8 +135,13 @@
               <option value="price_low">Price: low to high</option>
               <option value="price_high">Price: high to low</option>
               <option value="new">Newly announced</option>
+              <option value="near">Nearest to me</option>
             </select>
           </label>
+          <div class="segmented seg-sm" role="radiogroup" aria-label="Show as" id="viewToggle">
+            <button type="button" data-view="list" role="radio" class="active" aria-checked="true">List</button>
+            <button type="button" data-view="map" role="radio" aria-checked="false">Map</button>
+          </div>
           <button id="savedToggle" class="btn btn-ghost btn-sm" type="button" aria-pressed="false">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg>
             Saved
@@ -137,12 +150,36 @@
         <p id="resultCount" class="muted small" aria-live="polite"></p>
       </div>
 
+      <div id="mapView" class="map-view hidden"><div id="exploreMap" class="map map-tall"></div><p class="muted small">Pins show each event's location. Tap a pin for details.</p></div>
       <div id="eventGrid" class="event-grid"></div>
       <div class="center"><button id="loadMoreBtn" class="btn btn-ghost hidden" type="button">Show more events</button></div>
     </section>
 
     <!-- ================= EVENT PAGE ================= -->
     <section id="view-event" class="view hidden"><div id="eventDetail"></div></section>
+
+    <!-- ================= CAMPUS (UNIVERSITY EVENTS) ================= -->
+    <section id="view-campus" class="view hidden"><div id="campusDetail"></div></section>
+
+    <!-- ================= MESSAGES ================= -->
+    <section id="view-messages" class="view hidden" aria-labelledby="messagesTitle">
+      <div class="page-head">
+        <div><h1 id="messagesTitle">Messages</h1><p class="muted">Ask announcers about their events. Announcers can talk with universities here.</p></div>
+        <button id="newMsgBtn" class="btn btn-primary btn-sm hidden" type="button">Message a university</button>
+      </div>
+      <div class="inbox">
+        <div id="convList" class="conv-list" aria-label="Conversations"></div>
+        <div id="thread" class="thread">
+          <div id="threadEmpty" class="thread-empty"><h3>No conversation selected</h3><p class="muted">Pick a conversation, or open an event and tap “Ask the announcer”.</p></div>
+          <div id="threadHead" class="thread-head hidden"></div>
+          <div id="threadMsgs" class="thread-msgs hidden" aria-live="polite"></div>
+          <form id="threadForm" class="thread-form hidden">
+            <textarea id="threadInput" rows="1" maxlength="2000" placeholder="Write a message…" aria-label="Message"></textarea>
+            <button class="btn btn-primary" type="submit">Send</button>
+          </form>
+        </div>
+      </div>
+    </section>
 
     <!-- ================= ANNOUNCER PROFILE ================= -->
     <section id="view-organiser" class="view hidden"><div id="organiserDetail"></div></section>
@@ -271,6 +308,11 @@
                 </div>
               </div>
             </div>
+            <div class="field">
+              <label for="fUniversity">Held at a university? <span class="muted">(optional)</span></label>
+              <select id="fUniversity"><option value="">No — not a campus event</option></select>
+              <small class="hint">Campus events appear in the Campus section and on the university's page.</small>
+            </div>
             <div class="field-row">
               <div class="field">
                 <label for="fArea">Area / sector</label>
@@ -280,6 +322,14 @@
               <div class="field">
                 <label for="fVenue">Venue</label>
                 <input id="fVenue" type="text" maxlength="120" placeholder="e.g. Lok Virsa Open Air Theatre" required />
+              </div>
+            </div>
+            <div class="field">
+              <span class="label">Exact location on the map</span>
+              <div id="pickMap" class="map map-pick"></div>
+              <div class="pick-actions">
+                <span id="pinHint" class="hint">Tap the map to drop a pin, or drag it. Guests will get directions to this spot.</span>
+                <button id="useMyLoc" class="btn btn-ghost btn-sm" type="button">Use my current location</button>
               </div>
             </div>
             <div class="field-row">
@@ -363,7 +413,7 @@
         </div>
         <div class="table-wrap">
           <table class="table">
-            <thead><tr><th>Person</th><th>Tickets</th><th>Role</th><th class="right">Actions</th></tr></thead>
+            <thead><tr><th>Person</th><th>Tickets</th><th>Role</th><th>Represents</th><th class="right">Actions</th></tr></thead>
             <tbody id="usersTable"></tbody>
           </table>
         </div>
@@ -411,8 +461,9 @@
   <nav class="bottom-nav" aria-label="Main">
     <a href="#/" data-nav="explore"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><span>Explore</span></a>
     <a href="#/tickets" data-nav="tickets"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a2 2 0 0 0 0 6v3a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-3a2 2 0 0 0 0-6V6a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1z"/><path d="M14 5v14" stroke-dasharray="2 2"/></svg><span>Tickets</span></a>
+    <a href="#/campus" data-nav="campus"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/></svg><span>Campus</span></a>
+    <a href="#/messages" data-nav="messages" class="nav-msg"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span>Inbox</span><span class="badge msg-badge hidden"></span></a>
     <a href="#/host" data-nav="host"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l15-6v14L3 13z"/><path d="M7 13v5a2 2 0 0 0 4 0v-3.5"/></svg><span>Announce</span></a>
-    <a href="#/account" data-nav="account"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span>Account</span></a>
   </nav>
 
   <!-- sign in / create account -->
@@ -484,6 +535,29 @@
       </form>
       <div id="promoList"></div>
     </section>
+  </dialog>
+
+  <dialog id="composeDialog" class="dialog" aria-labelledby="composeTitle">
+    <form id="composeForm" class="form">
+      <div class="dialog-head">
+        <h2 id="composeTitle">New message</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">✕</button>
+      </div>
+      <p id="composeTo" class="muted small"></p>
+      <div id="composeUniField" class="field hidden">
+        <label for="composeUni">University</label>
+        <select id="composeUni"></select>
+      </div>
+      <div id="composeEventField" class="field hidden">
+        <label for="composeEvent">About which event? <span class="muted">(optional)</span></label>
+        <select id="composeEvent"></select>
+      </div>
+      <div class="field">
+        <label for="composeMsg">Message</label>
+        <textarea id="composeMsg" rows="4" maxlength="2000" required placeholder="Write your question…"></textarea>
+      </div>
+      <button class="btn btn-primary btn-block" type="submit">Send message</button>
+    </form>
   </dialog>
 
   <div id="toastHost" class="toast-host" aria-live="polite"></div>

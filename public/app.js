@@ -34,6 +34,10 @@ const state = {
   city: localStorage.getItem("pp_city") || "",
   saved: new Set(JSON.parse(localStorage.getItem("pp_saved") || "[]")),
   filters: { q: "", category: "", when: "", price: "", sort: "soon", savedOnly: false },
+  exploreView: "list",
+  pos: null,
+  formPin: null,
+  formPinManual: false,
   events: [],
   page: 1,
   hasMore: false,
@@ -164,6 +168,7 @@ $("themeBtn").addEventListener("click", () => {
   document.documentElement.dataset.theme = next;
   localStorage.setItem("pp_theme", next);
   renderThemeBtn();
+  Object.values(maps).forEach((m) => m.tiles.setUrl(tileUrl()));
 });
 renderThemeBtn();
 
@@ -305,6 +310,7 @@ function renderHeader() {
     notifs = [];
     $("notifPanel").classList.add("hidden");
     $("notifCount").classList.add("hidden");
+    document.querySelectorAll(".msg-badge").forEach((b) => b.classList.add("hidden"));
   }
   $("citySelect").value = state.city;
   document.querySelectorAll("#citySegment [data-city]").forEach((b) => {
@@ -322,8 +328,8 @@ document.querySelectorAll("dialog").forEach((d) =>
 );
 
 // ---------- router ----------
-const VIEWS = ["explore", "event", "organiser", "tickets", "host", "admin", "account"];
-const NEEDS_LOGIN = { tickets: "Sign in to see your tickets.", host: "Sign in to announce an event.", admin: "Admins only — please sign in.", account: "Sign in to manage your account." };
+const VIEWS = ["explore", "event", "organiser", "campus", "messages", "tickets", "host", "admin", "account"];
+const NEEDS_LOGIN = { messages: "Sign in to see your messages.", tickets: "Sign in to see your tickets.", host: "Sign in to announce an event.", admin: "Admins only — please sign in.", account: "Sign in to manage your account." };
 
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
@@ -337,6 +343,7 @@ function render(force = false) {
   const same = prev.name === r.name && prev.params.join("/") === r.params.join("/");
   state.route = r;
   if (r.name !== "host" || r.params[0] !== "scan") stopCamera();
+  if (r.name !== "event") stopLiveLocation();
   if (NEEDS_LOGIN[r.name] && !state.user) {
     VIEWS.forEach((v) => $(`view-${v}`).classList.toggle("hidden", v !== "explore"));
     if (!state.events.length) loadEvents();
@@ -360,6 +367,8 @@ function render(force = false) {
   }
   if (r.name === "event") showEvent(Number(r.params[0]));
   if (r.name === "organiser") showOrganiser(Number(r.params[0]));
+  if (r.name === "campus") showCampus(Number(r.params[0]) || null);
+  if (r.name === "messages") showMessages(Number(r.params[0]) || null);
   if (r.name === "tickets") {
     document.title = "My tickets · PulsePass";
     loadTickets(r.params[0]);
@@ -413,10 +422,10 @@ function eventCard(ev) {
     ${coverHtml(ev)}
     <button class="save-btn ${saved ? "on" : ""}" type="button" data-save="${ev.id}" aria-pressed="${saved}" aria-label="${saved ? "Remove from saved" : "Save event"}">${svg(ICON.heart)}</button>
     <div class="card-body">
-      <div class="card-meta">${escapeHtml(cat)} · ${escapeHtml(ev.city || "")}</div>
+      <div class="card-meta">${escapeHtml(cat)} · ${escapeHtml(ev.universityShort ? `${ev.universityShort} campus` : ev.city || "")}</div>
       <h3 class="card-title">${escapeHtml(ev.title)}</h3>
       <div class="card-where">${svg(ICON.cal)}${escapeHtml(fmtDate(ev.startsAt))}</div>
-      <div class="card-where">${svg(ICON.pin)}${escapeHtml([ev.area, ev.venue].filter(Boolean).join(" · "))}</div>
+      <div class="card-where">${svg(ICON.pin)}<span>${escapeHtml([ev.area, ev.venue].filter(Boolean).join(" · "))}${awayText(ev) ? ` · <span class="away">${awayText(ev)}</span>` : ""}</span></div>
       <div class="card-foot">
         <span class="price ${Number(ev.price) === 0 ? "free" : ""}">${escapeHtml(priceLabel(ev.price))}</span>
         <span class="small ${s.cls ? "urgency" : "muted"}">${ev.rating ? `<span class="stars">★</span> ${ev.rating} · ` : ""}${escapeHtml(s.text)}</span>
@@ -428,7 +437,11 @@ function eventCard(ev) {
 
 function buildQuery(page) {
   const f = state.filters;
-  const p = new URLSearchParams({ page, limit: 12, sort: f.sort });
+  const p = new URLSearchParams({ page, limit: state.exploreView === "map" ? 48 : 12, sort: f.sort });
+  if (f.sort === "near" && state.pos) {
+    p.set("lat", state.pos.lat.toFixed(4));
+    p.set("lng", state.pos.lng.toFixed(4));
+  }
   if (f.q) p.set("q", f.q);
   if (state.city) p.set("city", state.city);
   if (f.category) p.set("category", f.category);
@@ -507,17 +520,220 @@ function renderEvents() {
   } else {
     $("eventGrid").innerHTML = state.events.map(eventCard).join("");
   }
-  $("loadMoreBtn").classList.toggle("hidden", !state.hasMore);
+  $("loadMoreBtn").classList.toggle("hidden", !state.hasMore || state.exploreView === "map");
+  $("eventGrid").classList.toggle("hidden", state.exploreView === "map");
+  $("mapView").classList.toggle("hidden", state.exploreView !== "map");
+  if (state.exploreView === "map") plotExploreMap();
+  renderRecent();
+}
+
+async function plotExploreMap() {
+  try {
+    const m = await getMap("exploreMap", TWIN, 11);
+    m.layer.clearLayers();
+    const pts = [];
+    for (const ev of state.events) {
+      if (ev.lat == null) continue;
+      pts.push([ev.lat, ev.lng]);
+      L.marker([ev.lat, ev.lng], { icon: pinIcon(catOf(ev.category)), title: ev.title })
+        .bindPopup(
+          `<a class="pop-title" href="#/event/${ev.id}">${escapeHtml(ev.title)}</a>${escapeHtml(fmtDate(ev.startsAt))}<br>${escapeHtml([ev.venue, ev.area].filter(Boolean).join(", "))}<br><strong>${escapeHtml(priceLabel(ev.price))}</strong>${awayText(ev) ? ` · ${awayText(ev)}` : ""}`
+        )
+        .addTo(m.layer);
+    }
+    if (state.pos) L.marker([state.pos.lat, state.pos.lng], { icon: meIcon(), title: "You" }).addTo(m.layer);
+    if (pts.length) m.map.fitBounds(pts, { padding: [40, 40], maxZoom: 14 });
+  } catch (err) {
+    $("exploreMap").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+$("viewToggle").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-view]");
+  if (!b || b.dataset.view === state.exploreView) return;
+  state.exploreView = b.dataset.view;
+  $("viewToggle").querySelectorAll("[data-view]").forEach((x) => {
+    x.classList.toggle("active", x === b);
+    x.setAttribute("aria-checked", x === b);
+  });
+  loadEvents();
+});
+
+// ---------- recently viewed (kept on this device) ----------
+const loadRecent = () => {
+  try {
+    return JSON.parse(localStorage.getItem("pp_recent") || "[]");
+  } catch {
+    return [];
+  }
+};
+function rememberEvent(ev) {
+  const list = loadRecent().filter((r) => r.id !== ev.id);
+  list.unshift({ id: ev.id, title: ev.title, category: ev.category, startsAt: ev.startsAt, city: ev.city });
+  localStorage.setItem("pp_recent", JSON.stringify(list.slice(0, 8)));
+}
+function renderRecent() {
+  const f = state.filters;
+  const list = loadRecent();
+  const show = list.length && !f.q && !f.category && !f.when && !f.price && !f.savedOnly;
+  $("recentBox").classList.toggle("hidden", !show);
+  if (!show) return;
+  $("recentRow").innerHTML = list
+    .map((r) => {
+      const cat = catOf(r.category);
+      return `<a class="recent-item cat-${cat}" href="#/event/${r.id}"><div class="mini-cover">${svg(CAT_ICONS[cat])}</div><div><strong>${escapeHtml(r.title)}</strong><span>${escapeHtml(fmtDate(r.startsAt))}</span></div></a>`;
+    })
+    .join("");
+}
+$("clearRecent").addEventListener("click", () => {
+  localStorage.removeItem("pp_recent");
+  renderRecent();
+});
+
+// ---------- location & maps ----------
+const TWIN = [33.65, 73.06];
+function locate() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error("This browser can't share your location."));
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve((state.pos = { lat: p.coords.latitude, lng: p.coords.longitude })),
+      () => reject(new Error("Location permission was denied. Allow it in your browser to use this.")),
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+    );
+  });
+}
+function distanceKm(a, b) {
+  const r = (x) => (x * Math.PI) / 180;
+  const dLat = r(b.lat - a.lat);
+  const dLng = r(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m away` : `${km < 10 ? km.toFixed(1) : Math.round(km)} km away`);
+const awayText = (ev) => (state.pos && ev.lat != null ? fmtKm(distanceKm(state.pos, ev)) : "");
+
+let leafletPromise = null;
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (!leafletPromise) {
+    leafletPromise = new Promise((resolve, reject) => {
+      const css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+      document.head.appendChild(css);
+      const js = document.createElement("script");
+      js.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+      js.onload = () => resolve(window.L);
+      js.onerror = () => {
+        leafletPromise = null;
+        reject(new Error("The map couldn't load. Check your internet connection."));
+      };
+      document.head.appendChild(js);
+    });
+  }
+  return leafletPromise;
+}
+const tileUrl = () => `https://{s}.basemaps.cartocdn.com/${document.documentElement.dataset.theme === "dark" ? "dark_all" : "light_all"}/{z}/{x}/{y}{r}.png`;
+const maps = {};
+async function getMap(id, center = TWIN, zoom = 12) {
+  const L = await loadLeaflet();
+  const el = $(id);
+  if (!el) throw new Error("Map area missing.");
+  let m = maps[id];
+  if (m && m.map.getContainer() !== el) {
+    m.map.remove(); // the page was re-drawn: start a fresh map in the new element
+    delete maps[id];
+    m = null;
+  }
+  if (!m) {
+    const map = L.map(el, { scrollWheelZoom: false }).setView(center, zoom);
+    const tiles = L.tileLayer(tileUrl(), {
+      maxZoom: 19,
+      subdomains: "abcd",
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    }).addTo(map);
+    m = maps[id] = { map, tiles, layer: L.layerGroup().addTo(map) };
+  }
+  const mine = m;
+  setTimeout(() => {
+    if (maps[id] === mine && mine.map.getContainer().isConnected) mine.map.invalidateSize();
+  }, 60);
+  return m;
+}
+const pinIcon = (cat, uni = false) =>
+  L.divIcon({ className: "", html: `<div class="pin ${uni ? "pin-uni" : `cat-${cat}`}">${svg(uni ? CAT_ICONS.Education : CAT_ICONS[cat])}</div>`, iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
+const meIcon = () => L.divIcon({ className: "", html: '<div class="me-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] });
+const directionsUrl = (lat, lng) => `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`;
+
+// Event page map: event pin + (optional) your live position, distance and directions.
+let liveWatch = null;
+let liveMarker = null;
+function stopLiveLocation() {
+  if (liveWatch !== null) navigator.geolocation.clearWatch(liveWatch);
+  liveWatch = null;
+  liveMarker = null;
+}
+async function loadEventMap(ev) {
+  if (ev.lat == null || !$("eventMap")) return;
+  try {
+    const m = await getMap("eventMap", [ev.lat, ev.lng], 15);
+    m.layer.clearLayers();
+    m.map.setView([ev.lat, ev.lng], 15);
+    L.marker([ev.lat, ev.lng], { icon: pinIcon(catOf(ev.category)), title: ev.venue }).bindPopup(`<strong>${escapeHtml(ev.venue)}</strong><br>${escapeHtml([ev.area, ev.city].filter(Boolean).join(", "))}`).addTo(m.layer);
+    liveMarker = null;
+    if (state.pos) updateLive(ev, state.pos, false);
+  } catch (err) {
+    $("eventMap").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+  }
+}
+function updateLive(ev, pos, fit) {
+  const m = maps.eventMap;
+  if (!m) return;
+  if (!liveMarker) liveMarker = L.marker([pos.lat, pos.lng], { icon: meIcon(), title: "You are here", zIndexOffset: 1000 }).addTo(m.layer);
+  else liveMarker.setLatLng([pos.lat, pos.lng]);
+  if (fit) m.map.fitBounds([[pos.lat, pos.lng], [ev.lat, ev.lng]], { padding: [40, 40], maxZoom: 16 });
+  const out = $("distanceOut");
+  if (out) out.textContent = fmtKm(distanceKm(pos, ev));
+}
+function startLiveLocation(ev, btn) {
+  if (!navigator.geolocation) return toast("This browser can't share your location.", "error");
+  if (liveWatch !== null) {
+    stopLiveLocation();
+    btn.textContent = "Show my live location";
+    if (maps.eventMap) {
+      maps.eventMap.layer.clearLayers();
+      loadEventMap(ev);
+    }
+    return;
+  }
+  let first = true;
+  btn.textContent = "Locating…";
+  liveWatch = navigator.geolocation.watchPosition(
+    (p) => {
+      state.pos = { lat: p.coords.latitude, lng: p.coords.longitude };
+      updateLive(ev, state.pos, first);
+      if (first) btn.textContent = "Stop sharing my location";
+      first = false;
+    },
+    () => {
+      stopLiveLocation();
+      btn.textContent = "Show my live location";
+      toast("Location permission was denied. Allow it in your browser to see your live position.", "error");
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+  );
 }
 
 async function loadMeta() {
   try {
     state.meta = await api("/meta");
   } catch {
-    state.meta = { counts: [] };
+    state.meta = state.meta || { counts: [], universities: [], areas: null };
   }
   renderChips();
+  return state.meta;
 }
+const ensureMeta = async () => (state.meta?.universities ? state.meta : loadMeta());
 
 function renderChips() {
   const counts = state.meta?.counts || [];
@@ -569,7 +785,16 @@ $("citySegment").addEventListener("click", (e) => {
 });
 
 [["whenFilter", "when"], ["priceFilter", "price"], ["sortFilter", "sort"]].forEach(([id, key]) =>
-  $(id).addEventListener("change", () => {
+  $(id).addEventListener("change", async () => {
+    if (id === "sortFilter" && $(id).value === "near" && !state.pos) {
+      try {
+        await locate();
+      } catch (err) {
+        toast(err.message, "error");
+        $(id).value = state.filters.sort;
+        return;
+      }
+    }
     state.filters[key] = $(id).value;
     loadEvents();
   })
@@ -627,6 +852,7 @@ async function showEvent(id) {
     const { event } = await api(`/events/${id}`);
     if (state.route.name !== "event" || Number(state.route.params[0]) !== id) return;
     detail.ev = event;
+    rememberEvent(event);
     renderEventDetail();
   } catch (err) {
     if (!cached) box.innerHTML = `<a class="back-link" href="#/">${svg(ICON.back)} All events</a><div class="card empty-state"><h2>Event not found</h2><p>${escapeHtml(err.message)}</p><a class="btn btn-primary" href="#/">Browse events</a></div>`;
@@ -707,6 +933,7 @@ function renderEventDetail() {
       <div>
         <div class="card-meta">${escapeHtml(cat)} · ${escapeHtml(ev.city || "")}</div>
         <h1 class="event-title">${escapeHtml(ev.title)}</h1>
+        ${ev.universityId ? `<p><a class="chip chip-uni" href="#/campus/${ev.universityId}">${svg(CAT_ICONS.Education)} At ${escapeHtml(ev.universityName || ev.universityShort)}</a></p>` : ""}
         ${ev.rating ? `<button class="btn btn-ghost btn-sm" type="button" data-reviews><span class="stars">${stars(ev.rating)}</span> ${ev.rating} · ${ev.reviewCount} verified review${ev.reviewCount === 1 ? "" : "s"}</button>` : ""}
         <div class="facts">
           <div class="fact"><div class="fact-ico">${svg(ICON.cal)}</div><div><strong>${escapeHtml(when)}</strong><span>${escapeHtml(time)}</span></div></div>
@@ -715,7 +942,18 @@ function renderEventDetail() {
         </div>
         <h2>About this event</h2>
         <p class="about">${escapeHtml(ev.description || "The announcer hasn't added a description yet.")}</p>
+        ${
+          ev.lat != null
+            ? `<div class="map-card"><h2>Location</h2><div id="eventMap" class="map map-event"></div>
+          <div class="map-tools">
+            <button class="btn btn-secondary btn-sm" type="button" data-live-loc>${liveWatch !== null ? "Stop sharing my location" : "Show my live location"}</button>
+            <a class="btn btn-ghost btn-sm" href="${directionsUrl(ev.lat, ev.lng)}" target="_blank" rel="noopener">Get directions</a>
+            <span id="distanceOut" class="distance">${awayText(ev)}</span>
+          </div></div>`
+            : ""
+        }
         <div class="share-row">
+          ${ev.organiserName && state.user?.id !== ev.organiserId ? `<button class="btn btn-secondary btn-sm" type="button" data-ask>Ask the announcer</button>` : ""}
           <button class="btn btn-ghost btn-sm" type="button" data-share>${svg(ICON.share)} Share</button>
           <button class="btn btn-ghost btn-sm" type="button" data-save="${ev.id}" aria-pressed="${saved}">${svg(ICON.heart)}<span data-label> ${saved ? "Saved" : "Save"}</span></button>
           ${ev.startsAt ? `<button class="btn btn-ghost btn-sm" type="button" data-ics-event>${svg(ICON.cal)} Add to calendar</button>` : ""}
@@ -731,6 +969,7 @@ function renderEventDetail() {
       <div id="similarGrid" class="event-grid"></div>
     </div>`;
   loadEventExtras(ev);
+  loadEventMap(ev);
 }
 
 $("eventDetail").addEventListener("keydown", (e) => {
@@ -780,6 +1019,9 @@ $("eventDetail").addEventListener("click", (e) => {
     return;
   }
   if (e.target.closest("#payBtn")) return book();
+  const live = e.target.closest("[data-live-loc]");
+  if (live) return startLiveLocation(ev, live);
+  if (e.target.closest("[data-ask]")) return requireLogin("Sign in to message the announcer.", () => openCompose({ mode: "event", ev }));
   const apply = e.target.closest("[data-promo-apply]");
   if (apply)
     return busy(apply, async () => {
@@ -1437,13 +1679,78 @@ const toLocalInput = (iso) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-function setFormCity(city) {
+const areaNames = (city) => (state.meta?.areas?.[city] ? Object.keys(state.meta.areas[city]) : AREAS[city]);
+const areaCoords = (city, area) => {
+  const list = state.meta?.areas?.[city] || {};
+  const a = String(area || "").toLowerCase();
+  for (const [name, c] of Object.entries(list)) if (a && (a.startsWith(name.toLowerCase()) || a.includes(name.toLowerCase()))) return c;
+  return city === "Rawalpindi" ? [33.6007, 73.0679] : [33.6938, 73.0652];
+};
+let pickMarker = null;
+function setFormPin(lat, lng, { manual = false, pan = true } = {}) {
+  state.formPin = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+  if (manual) state.formPinManual = true;
+  const m = maps.pickMap;
+  if (m) {
+    if (!pickMarker || !m.layer.hasLayer(pickMarker)) {
+      pickMarker = L.marker([lat, lng], { draggable: true, icon: pinIcon($("fCategory").value) }).addTo(m.layer);
+      pickMarker.on("dragend", () => {
+        const p = pickMarker.getLatLng();
+        setFormPin(p.lat, p.lng, { manual: true, pan: false });
+      });
+    } else pickMarker.setLatLng([lat, lng]);
+    if (pan) m.map.setView([lat, lng], Math.max(m.map.getZoom(), 14));
+  }
+  $("pinHint").textContent = state.formPinManual ? "Exact pin set. Drag it to adjust." : "Approximate pin from the area — tap the map or drag the pin to the exact spot.";
+}
+async function initPickMap() {
+  try {
+    const m = await getMap("pickMap", state.formPin ? [state.formPin.lat, state.formPin.lng] : TWIN, 14);
+    m.layer.clearLayers();
+    pickMarker = null;
+    if (!m.clickBound) {
+      m.map.on("click", (e) => setFormPin(e.latlng.lat, e.latlng.lng, { manual: true, pan: false }));
+      m.clickBound = true;
+    }
+    if (state.formPin) setFormPin(state.formPin.lat, state.formPin.lng);
+  } catch (err) {
+    $("pinHint").textContent = err.message;
+  }
+}
+function autoPin() {
+  if (state.formPinManual) return;
+  const uni = (state.meta?.universities || []).find((u) => String(u.id) === $("fUniversity").value);
+  const c = uni && uni.lat != null ? [uni.lat, uni.lng] : areaCoords(state.formCity, $("fArea").value);
+  setFormPin(c[0], c[1]);
+}
+$("fArea").addEventListener("change", autoPin);
+$("fUniversity").addEventListener("change", () => {
+  const uni = (state.meta?.universities || []).find((u) => String(u.id) === $("fUniversity").value);
+  if (uni) {
+    setFormCity(uni.city, { keepPin: true });
+    if (!$("fArea").value) $("fArea").value = uni.area;
+    state.formPinManual = false;
+  }
+  autoPin();
+  renderPreview();
+});
+$("useMyLoc").addEventListener("click", () =>
+  busy($("useMyLoc"), async () => {
+    const p = await locate();
+    if (!(p.lat >= 33.3 && p.lat <= 34 && p.lng >= 72.6 && p.lng <= 73.6)) throw new Error("You seem to be outside Islamabad / Rawalpindi — tap the map to place the pin instead.");
+    setFormPin(p.lat, p.lng, { manual: true });
+  })
+);
+
+function setFormCity(city, { keepPin = false } = {}) {
+  const changed = state.formCity !== city;
   state.formCity = city;
   document.querySelectorAll("#fCity [data-city]").forEach((b) => {
     b.classList.toggle("active", b.dataset.city === city);
     b.setAttribute("aria-checked", b.dataset.city === city);
   });
-  $("areaList").innerHTML = AREAS[city].map((a) => `<option value="${a}">`).join("");
+  $("areaList").innerHTML = areaNames(city).map((a) => `<option value="${escapeHtml(a)}">`).join("");
+  if (changed && !keepPin && maps.pickMap) autoPin();
   renderPreview();
 }
 $("fCity").addEventListener("click", (e) => {
@@ -1458,7 +1765,7 @@ async function openEventForm(id) {
   let ev = null;
   if (id) {
     ev = state.hostEvents.find((x) => x.id === id);
-    if (!ev) {
+    if (!ev || !("lat" in ev)) {
       try {
         ev = (await api(`/events/${id}`)).event;
       } catch (err) {
@@ -1481,7 +1788,23 @@ async function openEventForm(id) {
   $("fLimit").value = ev ? ev.limit : 100;
   $("fDesc").value = ev?.description || "";
   $("fImage").value = ev?.imageUrl || ev?.image_url || "";
-  setFormCity(ev?.city || state.city || "Islamabad");
+  await ensureMeta();
+  const unis = state.meta?.universities || [];
+  $("fUniversity").innerHTML =
+    '<option value="">No — not a campus event</option>' +
+    ["Islamabad", "Rawalpindi"]
+      .map((c) => `<optgroup label="${c}">${unis.filter((u) => u.city === c).map((u) => `<option value="${u.id}">${escapeHtml(u.short)} — ${escapeHtml(u.name)}</option>`).join("")}</optgroup>`)
+      .join("");
+  $("fUniversity").value = ev?.universityId || ev?.university_id || "";
+  state.formCity = null;
+  setFormCity(ev?.city || state.city || "Islamabad", { keepPin: true });
+  state.formPin = ev && ev.lat != null ? { lat: ev.lat, lng: ev.lng } : null;
+  state.formPinManual = !!state.formPin;
+  if (!state.formPin) {
+    const c = areaCoords(state.formCity, $("fArea").value);
+    state.formPin = { lat: c[0], lng: c[1] };
+  }
+  await initPickMap();
   if (!id) $("fTitle").focus();
 }
 
@@ -1503,13 +1826,17 @@ function formBody() {
     limit: Math.round(Number($("fLimit").value) || 0),
     description: $("fDesc").value.trim(),
     imageUrl: $("fImage").value.trim(),
+    universityId: $("fUniversity").value ? Number($("fUniversity").value) : null,
+    lat: state.formPin ? state.formPin.lat : null,
+    lng: state.formPin ? state.formPin.lng : null,
   };
 }
 
 function renderPreview() {
   const b = formBody();
   const seats = Math.max(1, b.limit);
-  $("eventPreview").innerHTML = eventCard({ id: 0, imageUrl: b.imageUrl, title: b.title || "Your event name", category: b.category, city: b.city, area: b.area, venue: b.venue || "Venue", startsAt: b.startsAt, price: b.price, limit: seats, sold: 0, seatsLeft: seats });
+  const uni = (state.meta?.universities || []).find((u) => u.id === b.universityId);
+  $("eventPreview").innerHTML = eventCard({ id: 0, universityShort: uni?.short, imageUrl: b.imageUrl, title: b.title || "Your event name", category: b.category, city: b.city, area: b.area, venue: b.venue || "Venue", startsAt: b.startsAt, price: b.price, limit: seats, sold: 0, seatsLeft: seats });
 }
 $("eventForm").addEventListener("input", renderPreview);
 $("eventForm").addEventListener("change", renderPreview);
@@ -1614,6 +1941,7 @@ $("userSearch").addEventListener("input", () => {
 const ROLE_LABEL = { attendee: "Attendee", organiser: "Announcer", admin: "Admin" };
 async function loadUsers() {
   try {
+    await ensureMeta();
     const { users } = await api(`/admin/users?q=${encodeURIComponent($("userSearch").value.trim())}`);
     $("usersTable").innerHTML = users.length
       ? users
@@ -1626,6 +1954,7 @@ async function loadUsers() {
                 ${u.locked ? '<br><span class="chip chip-danger">Locked — too many wrong passwords</span>' : ""}</td>
               <td>${u.tickets}</td>
               <td><select data-user="${u.id}" aria-label="Role for ${escapeHtml(u.name)}" ${self ? "disabled title='You cannot change your own role'" : ""}>${options}</select></td>
+              <td><select data-uni-user="${u.id}" aria-label="University represented by ${escapeHtml(u.name)}"><option value="">—</option>${(state.meta?.universities || []).map((x) => `<option value="${x.id}" ${x.id === u.universityId ? "selected" : ""}>${escapeHtml(x.short)}</option>`).join("")}</select></td>
               <td><div class="row-actions">
                 ${u.organiserRequested ? `<button class="btn btn-primary btn-sm" type="button" data-approve="${u.id}">Approve</button>` : ""}
                 ${u.locked ? `<button class="btn btn-secondary btn-sm" type="button" data-unlock="${u.id}">Unlock</button>` : ""}
@@ -1633,7 +1962,7 @@ async function loadUsers() {
               </div></td></tr>`;
           })
           .join("")
-      : '<tr><td colspan="4" class="muted">No people found.</td></tr>';
+      : '<tr><td colspan="5" class="muted">No people found.</td></tr>';
   } catch (err) {
     toast(err.message, "error");
   }
@@ -1644,6 +1973,20 @@ async function setRole(userId, role) {
   await Promise.all([loadUsers(), loadAdmin()]);
 }
 $("usersTable").addEventListener("change", (e) => {
+  const uniSel = e.target.closest("[data-uni-user]");
+  if (uniSel) {
+    api(`/admin/users/${uniSel.dataset.uniUser}`, { method: "PATCH", body: { universityId: uniSel.value ? Number(uniSel.value) : null } })
+      .then(({ user }) => {
+        const uni = (state.meta?.universities || []).find((x) => x.id === user.universityId);
+        toast(uni ? `${user.name} now answers messages for ${uni.short}.` : `${user.name} no longer represents a university.`, "success");
+        state.meta = null;
+      })
+      .catch((err) => {
+        toast(err.message, "error");
+        loadUsers();
+      });
+    return;
+  }
   const sel = e.target.closest("[data-user]");
   if (!sel) return;
   if (sel.value === "admin" && !confirm("Give this person full admin access?")) return loadUsers();
@@ -1682,6 +2025,12 @@ async function loadNotifications() {
     const fresh = data.notifications.filter((n) => !n.read && !notifs.some((o) => o.id === n.id));
     if (notifs.length && fresh.length) toast(fresh[0].title);
     notifs = data.notifications;
+    document.querySelectorAll(".msg-badge").forEach((b) => {
+      b.textContent = data.unreadMessages > 9 ? "9+" : data.unreadMessages;
+      b.classList.toggle("hidden", !data.unreadMessages);
+    });
+    if (state.route.name === "messages" && data.unreadMessages !== state.lastUnreadMessages) loadConversations();
+    state.lastUnreadMessages = data.unreadMessages;
     $("notifCount").textContent = data.unread > 9 ? "9+" : data.unread;
     $("notifCount").classList.toggle("hidden", !data.unread);
     renderNotifs();
@@ -1730,11 +2079,269 @@ document.addEventListener("keydown", (e) => {
 setInterval(() => !document.hidden && loadNotifications(), 30000);
 document.addEventListener("visibilitychange", () => !document.hidden && loadNotifications());
 
+// ---------- campus (university events) ----------
+async function showCampus(id) {
+  const box = $("campusDetail");
+  document.title = "Campus events · PulsePass";
+  if (!box.innerHTML) box.innerHTML = '<div class="skeleton" style="height:200px"></div>';
+  const meta = await ensureMeta();
+  const unis = (meta.universities || []).filter((u) => !state.city || u.city === state.city || u.id === id);
+  if (!id) {
+    box.innerHTML = `
+      <div class="hero" style="padding-top:8px">
+        <p class="eyebrow">Universities · Islamabad &amp; Rawalpindi</p>
+        <h1>Campus events</h1>
+        <p class="lead">Fests, expos, debates, job fairs and concerts at the twin cities' universities — open to students and the public.</p>
+      </div>
+      <div class="campus-layout">
+        <div class="uni-grid" style="margin:0">${unis
+          .map(
+            (u) => `<a class="uni-card" href="#/campus/${u.id}"><div class="uni-badge ${u.short.length > 5 ? "long" : ""}">${escapeHtml(u.short)}</div><div><strong>${escapeHtml(u.name)}</strong>
+            <span class="small">${escapeHtml(u.area ? `${u.area}, ${u.city}` : u.city)}</span><br>
+            <span class="small">${u.upcoming ? `<b class="away">${u.upcoming} upcoming</b>` : "No events yet"}</span>${u.verified ? ' · <span class="verified">✓ Verified</span>' : ""}</div></a>`
+          )
+          .join("")}</div>
+        <div><div id="campusMap" class="map"></div><p class="muted small" style="margin-top:6px">Universities on the map. Tap a pin to open its events.</p></div>
+      </div>
+      <div class="section-head"><h2>Upcoming on campus</h2></div>
+      <div id="campusEvents" class="event-grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`;
+    try {
+      const m = await getMap("campusMap", TWIN, 11);
+      m.layer.clearLayers();
+      const pts = [];
+      for (const u of unis) {
+        if (u.lat == null) continue;
+        pts.push([u.lat, u.lng]);
+        L.marker([u.lat, u.lng], { icon: pinIcon("Education", true), title: u.name })
+          .bindPopup(`<a class="pop-title" href="#/campus/${u.id}">${escapeHtml(u.name)}</a>${u.upcoming} upcoming event${u.upcoming === 1 ? "" : "s"}`)
+          .addTo(m.layer);
+      }
+      if (pts.length) m.map.fitBounds(pts, { padding: [30, 30] });
+    } catch (err) {
+      $("campusMap").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+    }
+    const p = new URLSearchParams({ campus: 1, limit: 24 });
+    if (state.city) p.set("city", state.city);
+    try {
+      const { events } = await api(`/events?${p}`);
+      $("campusEvents").innerHTML = events.length ? events.map(eventCard).join("") : '<div class="card empty-state" style="grid-column:1/-1"><p>No campus events announced yet.</p><a class="btn btn-primary" href="#/host/new">Announce a campus event</a></div>';
+    } catch (err) {
+      $("campusEvents").innerHTML = `<div class="card empty-state" style="grid-column:1/-1">${escapeHtml(err.message)}</div>`;
+    }
+    return;
+  }
+  const u = (meta.universities || []).find((x) => x.id === id);
+  if (!u) {
+    box.innerHTML = `<a class="back-link" href="#/campus">${svg(ICON.back)} All universities</a><div class="card empty-state"><h2>University not found</h2></div>`;
+    return;
+  }
+  document.title = `${u.short} events · PulsePass`;
+  box.innerHTML = `
+    <a class="back-link" href="#/campus">${svg(ICON.back)} All universities</a>
+    <div class="org-head"><div class="org-avatar" style="font-size:1rem">${escapeHtml(u.short)}</div>
+      <div><p class="eyebrow">University${u.verified ? ' · <span class="verified">✓ Verified on PulsePass</span>' : ""}</p><h1 style="margin:0 0 6px">${escapeHtml(u.name)}</h1>
+        <div class="org-stats"><span><strong>${u.upcoming}</strong>upcoming events</span><span><strong>${escapeHtml(u.area || "—")}</strong>${escapeHtml(u.city)}</span></div></div>
+      <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+        ${isHost() && state.user.universityId !== u.id ? `<button class="btn btn-primary btn-sm" type="button" data-msg-uni="${u.id}">Message this university</button>` : ""}
+        ${u.lat != null ? `<a class="btn btn-ghost btn-sm" href="${directionsUrl(u.lat, u.lng)}" target="_blank" rel="noopener">Directions</a>` : ""}
+      </div>
+    </div>
+    <div class="campus-layout">
+      <div id="uniEvents" class="event-grid"><div class="skeleton"></div><div class="skeleton"></div></div>
+      <div><div id="uniMap" class="map"></div><p class="muted small" style="margin-top:6px">Location is approximate — each event shows its exact spot.</p></div>
+    </div>`;
+  box.querySelector("[data-msg-uni]")?.addEventListener("click", () => openCompose({ mode: "uni", uniId: u.id }));
+  if (u.lat != null) {
+    getMap("uniMap", [u.lat, u.lng], 15)
+      .then((m) => {
+        m.layer.clearLayers();
+        m.map.setView([u.lat, u.lng], 15);
+        L.marker([u.lat, u.lng], { icon: pinIcon("Education", true), title: u.name }).addTo(m.layer);
+      })
+      .catch((err) => ($("uniMap").innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`));
+  }
+  try {
+    const { events } = await api(`/events?university=${u.id}&limit=48`);
+    $("uniEvents").innerHTML = events.length
+      ? events.map(eventCard).join("")
+      : `<div class="card empty-state" style="grid-column:1/-1"><p>No upcoming events at ${escapeHtml(u.short)} yet.</p>${isHost() ? '<a class="btn btn-primary" href="#/host/new">Announce one</a>' : ""}</div>`;
+  } catch (err) {
+    $("uniEvents").innerHTML = `<div class="card empty-state">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+// ---------- messages ----------
+const thread = { id: null, lastId: 0, uni: false };
+function showMessages(id) {
+  document.title = "Messages · PulsePass";
+  $("newMsgBtn").classList.toggle("hidden", !isHost());
+  loadConversations();
+  document.querySelector(".inbox").classList.toggle("open", !!id);
+  if (id) openThread(id);
+  else {
+    thread.id = null;
+    ["threadHead", "threadMsgs", "threadForm"].forEach((x) => $(x).classList.add("hidden"));
+    $("threadEmpty").classList.remove("hidden");
+  }
+}
+const shortWhen = (iso) => {
+  const d = new Date(iso);
+  return Date.now() - d.getTime() < 864e5 ? fmtTime(iso) : fmt(iso, { day: "numeric", month: "short" });
+};
+async function loadConversations() {
+  try {
+    const { conversations } = await api("/conversations");
+    $("convList").innerHTML = conversations.length
+      ? conversations
+          .map(
+            (c) => `<button type="button" class="conv ${c.unread ? "unread" : ""} ${c.id === thread.id ? "active" : ""}" data-conv="${c.id}">
+              <div class="c-top"><strong>${escapeHtml(c.withName || "Conversation")}</strong><time>${escapeHtml(shortWhen(c.lastMessageAt))}</time></div>
+              <div class="c-sub">${escapeHtml(c.subject || "")}</div>
+              <div class="c-last">${escapeHtml(c.lastMessage || "")}</div></button>`
+          )
+          .join("")
+      : `<div class="conv-empty">No messages yet.<br>Open any event and tap <b>Ask the announcer</b>${isHost() ? ", or message a university" : ""}.</div>`;
+  } catch (err) {
+    $("convList").innerHTML = `<div class="conv-empty">${escapeHtml(err.message)}</div>`;
+  }
+}
+$("convList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-conv]");
+  if (b) location.hash = `#/messages/${b.dataset.conv}`;
+});
+function bubbleHtml(m, prev) {
+  const day = fmt(m.createdAt, { weekday: "short", day: "numeric", month: "short" });
+  const sep = !prev || fmt(prev.createdAt, { weekday: "short", day: "numeric", month: "short" }) !== day ? `<div class="day-sep">${escapeHtml(day)}</div>` : "";
+  const from = !m.mine && thread.uni ? `<span class="b-from">${escapeHtml(m.senderName || "")}${m.fromUniversity ? " · university" : ""}</span>` : "";
+  return `${sep}<div class="bubble ${m.mine ? "mine" : ""}" data-mid="${m.id}">${from}${escapeHtml(m.body)}<span class="b-meta">${escapeHtml(fmtTime(m.createdAt))}</span></div>`;
+}
+async function openThread(id, { poll = false } = {}) {
+  try {
+    const data = await api(`/conversations/${id}${poll && thread.id === id ? `?after=${thread.lastId}` : ""}`);
+    if (state.route.name !== "messages" || Number(state.route.params[0]) !== id) return;
+    const c = data.conversation;
+    const box = $("threadMsgs");
+    if (!poll || thread.id !== id) {
+      thread.id = id;
+      thread.uni = !!c.universityShort;
+      thread.msgs = [];
+      $("threadEmpty").classList.add("hidden");
+      ["threadHead", "threadMsgs", "threadForm"].forEach((x) => $(x).classList.remove("hidden"));
+      $("threadHead").innerHTML = `<a class="icon-btn back" href="#/messages" aria-label="Back to conversations">${svg(ICON.back)}</a>
+        <div><strong>${escapeHtml(c.withName || "")}</strong><span class="small">${c.eventId ? `About <a href="#/event/${c.eventId}">${escapeHtml(c.eventTitle || c.subject)}</a>` : escapeHtml(c.subject || "")}${c.universityShort ? ` · ${escapeHtml(c.universityShort)}` : ""}</span></div>`;
+      box.innerHTML = "";
+      document.querySelectorAll("#convList .conv").forEach((b) => b.classList.toggle("active", Number(b.dataset.conv) === id));
+      document.querySelector(`#convList [data-conv="${id}"]`)?.classList.remove("unread");
+      loadNotifications();
+    }
+    const fresh = data.messages.filter((m) => !thread.msgs.some((x) => x.id === m.id));
+    if (fresh.length) {
+      const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      box.insertAdjacentHTML("beforeend", fresh.map((m, i) => bubbleHtml(m, i ? fresh[i - 1] : thread.msgs[thread.msgs.length - 1])).join(""));
+      thread.msgs.push(...fresh);
+      thread.lastId = thread.msgs[thread.msgs.length - 1].id;
+      if (!poll || nearBottom || fresh.some((m) => m.mine)) box.scrollTop = box.scrollHeight;
+      if (poll && fresh.some((m) => !m.mine)) loadConversations();
+    }
+    if (!poll) $("threadInput").focus({ preventScroll: true });
+  } catch (err) {
+    if (!poll) {
+      toast(err.message, "error");
+      location.hash = "#/messages";
+    }
+  }
+}
+$("threadForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("threadInput").value.trim();
+  if (!text || !thread.id) return;
+  busy($("threadForm").querySelector("button"), async () => {
+    const { message } = await api(`/conversations/${thread.id}/messages`, { method: "POST", body: { message: text } });
+    $("threadInput").value = "";
+    $("threadInput").style.height = "";
+    if (!thread.msgs.some((x) => x.id === message.id)) {
+      $("threadMsgs").insertAdjacentHTML("beforeend", bubbleHtml(message, thread.msgs[thread.msgs.length - 1]));
+      thread.msgs.push(message);
+      thread.lastId = message.id;
+    }
+    $("threadMsgs").scrollTop = $("threadMsgs").scrollHeight;
+    loadConversations();
+  });
+});
+$("threadInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !matchMedia("(max-width: 760px)").matches) {
+    e.preventDefault();
+    $("threadForm").requestSubmit();
+  }
+});
+$("threadInput").addEventListener("input", () => {
+  const t = $("threadInput");
+  t.style.height = "";
+  t.style.height = `${Math.min(140, t.scrollHeight)}px`;
+});
+// Live-ish chat: check for new messages every 4 s while a conversation is open.
+setInterval(() => {
+  if (document.hidden || state.route.name !== "messages" || !thread.id || !navigator.onLine) return;
+  openThread(thread.id, { poll: true });
+}, 4000);
+$("newMsgBtn").addEventListener("click", () => openCompose({ mode: "uni" }));
+
+let compose = null;
+async function openCompose(opts) {
+  compose = opts;
+  $("composeMsg").value = "";
+  $("composeUniField").classList.toggle("hidden", opts.mode !== "uni");
+  $("composeEventField").classList.toggle("hidden", opts.mode !== "uni");
+  if (opts.mode === "event") {
+    $("composeTitle").textContent = "Ask the announcer";
+    $("composeTo").innerHTML = `To <strong>${escapeHtml(opts.ev.organiserName || "the announcer")}</strong> about <strong>${escapeHtml(opts.ev.title)}</strong>. They'll reply in your Messages.`;
+    $("composeMsg").placeholder = "e.g. Is there parking? Can I bring a child? Are tickets available at the door?";
+  } else {
+    const meta = await ensureMeta();
+    $("composeTitle").textContent = "Message a university";
+    $("composeTo").textContent = "Talk with a university about hosting or promoting your event. Their verified team replies in Messages.";
+    $("composeMsg").placeholder = "e.g. We'd like to hold a music night in your auditorium on 20 January. Is it available?";
+    $("composeUni").innerHTML = (meta.universities || [])
+      .filter((u) => u.id !== state.user?.universityId)
+      .map((u) => `<option value="${u.id}">${escapeHtml(u.short)} — ${escapeHtml(u.name)}${u.verified ? " ✓" : ""}</option>`)
+      .join("");
+    if (opts.uniId) $("composeUni").value = opts.uniId;
+    $("composeEvent").innerHTML = '<option value="">General enquiry</option>';
+    try {
+      const { events } = await api("/stats/organiser");
+      $("composeEvent").innerHTML += events.filter((e) => e.status === "active").map((e) => `<option value="${e.id}">${escapeHtml(e.title)}</option>`).join("");
+    } catch {}
+  }
+  $("composeDialog").showModal();
+  setTimeout(() => $("composeMsg").focus(), 30);
+}
+$("composeForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  busy($("composeForm").querySelector("button[type=submit]"), async () => {
+    const message = $("composeMsg").value.trim();
+    if (!message) throw new Error("Write a message first.");
+    const body = compose.mode === "event" ? { eventId: compose.ev.id, message } : { universityId: Number($("composeUni").value), eventId: $("composeEvent").value ? Number($("composeEvent").value) : null, message };
+    const { conversation } = await api("/conversations", { method: "POST", body });
+    $("composeDialog").close();
+    toast("Message sent.", "success");
+    location.hash = `#/messages/${conversation.id}`;
+  });
+});
+
+// Press "/" anywhere to search events.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || /input|textarea|select/i.test(document.activeElement?.tagName || "") || document.querySelector("dialog[open]")) return;
+  e.preventDefault();
+  if (state.route.name !== "explore") location.hash = "#/";
+  setTimeout(() => $("searchInput").focus(), 50);
+});
+
 // ---------- account ----------
 function renderAccount() {
   const u = state.user;
   document.title = "Account · PulsePass";
-  $("accountSub").textContent = `Signed in as ${u.email} · ${ROLE_LABEL[u.role] || u.role}`;
+  const repOf = (state.meta?.universities || []).find((x) => x.id === u.universityId);
+  $("accountSub").textContent = `Signed in as ${u.email} · ${ROLE_LABEL[u.role] || u.role}${repOf ? ` · Represents ${repOf.short} (messages to ${repOf.short} come to you)` : u.universityId ? " · University representative" : ""}`;
   $("userNameInput").value = u.name;
   $("userEmail").value = u.email;
   $("organiserRequestBox").classList.toggle("hidden", u.role !== "attendee");

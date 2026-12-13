@@ -5,6 +5,7 @@ const crypto = require("crypto");
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const db = require("./db");
+const { AREAS, guessCoords } = require("./places");
 const { signToken, requireAuth, requireRole, qrKeyFor, parseQrToken, checkQrToken } = require("./auth");
 
 const app = express();
@@ -64,6 +65,7 @@ const publicUser = (u) => ({
   email: u.email,
   role: u.role,
   organiserRequested: !!u.organiser_requested,
+  universityId: u.university_id || null,
 });
 const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
 // Passwords are case-sensitive (as everywhere). Spaces at the start/end, though, are almost always
@@ -232,7 +234,9 @@ const CATEGORIES = ["Music", "Tech", "Business", "Food", "Sports", "Arts", "Educ
 
 const EVENT_COLUMNS = `e.id, e.title, e.venue, e.description, e.ticket_type AS "type", e.price,
   e.seat_limit AS "limit", e.sold, e.starts_at AS "startsAt", e.ends_at AS "endsAt", e.organiser_id AS "organiserId",
-  e.city, e.area, e.category, e.status, e.featured, e.image_url AS "imageUrl",
+  e.city, e.area, e.category, e.status, e.featured, e.image_url AS "imageUrl", e.lat, e.lng, e.university_id AS "universityId",
+  (SELECT un.short FROM universities un WHERE un.id = e.university_id) AS "universityShort",
+  (SELECT un.name FROM universities un WHERE un.id = e.university_id) AS "universityName",
   (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'offered' AND w.expires_at > NOW())::int AS "held",
   (SELECT COUNT(*) FROM waitlist w WHERE w.event_id = e.id AND w.status = 'waiting')::int AS "waiting",
   (SELECT ROUND(AVG(r.rating)::numeric, 1)::float FROM reviews r WHERE r.event_id = e.id) AS "rating",
@@ -253,7 +257,10 @@ app.get(
     const category = CATEGORIES.includes(req.query.category) ? req.query.category : "";
     const when = ["today", "weekend", "week", "month"].includes(req.query.when) ? req.query.when : "";
     const price = ["free", "under1000", "under3000"].includes(req.query.price) ? req.query.price : "";
-    const sort = ["soon", "popular", "price_low", "price_high", "new"].includes(req.query.sort) ? req.query.sort : "soon";
+    const sort = ["soon", "popular", "price_low", "price_high", "new", "near"].includes(req.query.sort) ? req.query.sort : "soon";
+    const myLat = Number(req.query.lat);
+    const myLng = Number(req.query.lng);
+    const hasPos = Number.isFinite(myLat) && Number.isFinite(myLng) && Math.abs(myLat) <= 90 && Math.abs(myLng) <= 180;
     const limit = Math.min(48, Math.max(1, Number(req.query.limit) || 12));
     const page = Math.max(1, Number(req.query.page) || 1);
     const ids = String(req.query.ids || "")
@@ -275,6 +282,9 @@ app.get(
     if (req.query.featured === "1") where.push("e.featured");
     const organiser = Number(req.query.organiser);
     if (Number.isInteger(organiser) && organiser > 0) add("e.organiser_id = ?", organiser);
+    const university = Number(req.query.university);
+    if (Number.isInteger(university) && university > 0) add("e.university_id = ?", university);
+    if (req.query.campus === "1") where.push("e.university_id IS NOT NULL");
     const exclude = Number(req.query.exclude);
     if (Number.isInteger(exclude) && exclude > 0) add("e.id <> ?", exclude);
     if (price === "free") where.push("e.price = 0");
@@ -295,6 +305,8 @@ app.get(
       price_low: "e.price, e.starts_at",
       price_high: "e.price DESC, e.starts_at",
       new: "e.created_at DESC",
+      // distance on a flat map is accurate enough inside one city (1° of longitude ≈ 0.83° of latitude here)
+      near: hasPos ? `((e.lat - ${myLat}) ^ 2 + ((e.lng - ${myLng}) * 0.83) ^ 2) NULLS LAST, e.starts_at` : "e.starts_at NULLS LAST, e.id",
     }[sort];
 
     const whereSql = where.join(" AND ");
@@ -322,8 +334,15 @@ app.get(
        WHERE status = 'active' AND (starts_at IS NULL OR starts_at > NOW() - INTERVAL '6 hours')
        GROUP BY city, category`
     );
+    const unis = await db.query(
+      `SELECT u.id, u.short, u.name, u.city, u.area, u.lat, u.lng,
+         (SELECT COUNT(*) FROM events e WHERE e.university_id = u.id AND e.status = 'active'
+            AND (e.starts_at IS NULL OR e.starts_at > NOW() - INTERVAL '6 hours'))::int AS upcoming,
+         EXISTS (SELECT 1 FROM users r WHERE r.university_id = u.id) AS verified
+       FROM universities u ORDER BY u.city, u.short`
+    );
     cachePublic(res, 30);
-    res.json({ cities: CITIES, categories: CATEGORIES, counts: rows });
+    res.json({ cities: CITIES, categories: CATEGORIES, counts: rows, universities: unis.rows, areas: AREAS });
   })
 );
 
@@ -359,6 +378,19 @@ function readEventFields(body, { partial = false } = {}) {
     f.category = CATEGORIES.includes(body.category) ? body.category : "Community";
   }
   if (!partial || has("area")) f.area = str(body.area, 80);
+  if (!partial || has("universityId")) {
+    f.university_id = body.universityId ? Number(body.universityId) : null;
+    if (f.university_id !== null && !(Number.isInteger(f.university_id) && f.university_id > 0)) throw new HttpError(400, "Unknown university.");
+  }
+  if (!partial || has("lat") || has("lng")) {
+    const lat = body.lat === null || body.lat === "" || body.lat === undefined ? null : Number(body.lat);
+    const lng = body.lng === null || body.lng === "" || body.lng === undefined ? null : Number(body.lng);
+    if ((lat === null) !== (lng === null)) throw new HttpError(400, "Map pin needs both latitude and longitude.");
+    // Twin cities only (a generous box around Islamabad & Rawalpindi).
+    if (lat !== null && !(lat >= 33.3 && lat <= 34.0 && lng >= 72.6 && lng <= 73.6)) throw new HttpError(400, "The map pin must be in Islamabad or Rawalpindi.");
+    f.lat = lat;
+    f.lng = lng;
+  }
   if (!partial || has("imageUrl")) {
     f.image_url = str(body.imageUrl, 500) || null;
     if (f.image_url && !/^https:\/\/[^\s"'()<>\\]+$/.test(f.image_url)) throw new HttpError(400, "The cover image must be an https:// link to a picture.");
@@ -392,6 +424,7 @@ app.post(
   requireRole("organiser", "admin"),
   route(async (req, res) => {
     const f = readEventFields(req.body);
+    await applyPlace(f);
     const cols = Object.keys(f);
     const { rows } = await db.query(
       `INSERT INTO events (${cols.join(", ")}, organiser_id) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")}, $${cols.length + 1}) RETURNING id`,
@@ -400,6 +433,26 @@ app.post(
     res.status(201).json({ id: rows[0].id });
   })
 );
+
+// A university event is in that university's city; events without a pin get an approximate one.
+async function applyPlace(f, existing = null) {
+  if (f.university_id) {
+    const u = (await db.query("SELECT * FROM universities WHERE id = $1", [f.university_id])).rows[0];
+    if (!u) throw new HttpError(400, "Unknown university.");
+    f.city = u.city;
+    if (!f.area && !(existing && existing.area)) f.area = u.area;
+    if (f.lat == null && !(existing && existing.lat != null && f.lat === undefined)) {
+      f.lat = u.lat;
+      f.lng = u.lng;
+    }
+  }
+  const city = f.city || existing?.city;
+  const placeChanged = f.city !== undefined || f.area !== undefined;
+  if ((f.lat === null || (f.lat === undefined && placeChanged && !existing?.lat)) && city) {
+    const c = guessCoords(city, f.area ?? existing?.area);
+    if (c) [f.lat, f.lng] = c;
+  }
+}
 
 async function getManagedEvent(eventId, user) {
   const ev = (await db.query("SELECT * FROM events WHERE id = $1", [Number(eventId) || 0])).rows[0];
@@ -416,6 +469,7 @@ app.patch(
     const ev = await getManagedEvent(req.params.id, req.user);
     if (ev.status === "cancelled") throw new HttpError(400, "This event was cancelled.");
     const f = readEventFields(req.body, { partial: true });
+    await applyPlace(f, ev);
     if (f.seat_limit !== undefined && f.seat_limit < ev.sold) throw new HttpError(400, `${ev.sold} tickets are already sold — seats can't go below that.`);
     const cols = Object.keys(f);
     if (!cols.length) return res.json({ ok: true });
@@ -658,7 +712,7 @@ app.get(
       db.query("SELECT COUNT(*)::int AS n FROM notifications WHERE user_id = $1 AND read_at IS NULL", [req.user.id]),
     ]);
     res.set("Cache-Control", "no-store");
-    res.json({ notifications: list.rows, unread: unread.rows[0].n });
+    res.json({ notifications: list.rows, unread: unread.rows[0].n, unreadMessages: await unreadConversations(req.user.id) });
   })
 );
 app.post(
@@ -667,6 +721,189 @@ app.post(
   route(async (req, res) => {
     await db.query("UPDATE notifications SET read_at = NOW() WHERE user_id = $1 AND read_at IS NULL", [req.user.id]);
     res.json({ ok: true });
+  })
+);
+
+// ---------- Messaging ----------
+// Attendees ask an event's announcer questions; announcers talk with universities about campus events.
+// A university's verified representatives (set by the admin) all see and answer its conversations.
+const myUniversity = async (userId) => (await db.query("SELECT university_id FROM users WHERE id = $1", [userId])).rows[0]?.university_id || null;
+
+async function unreadConversations(userId) {
+  const uni = await myUniversity(userId);
+  const { rows } = await db.query(
+    `SELECT COUNT(*)::int AS n FROM conversations c
+     WHERE (c.starter_id = $1 AND c.last_message_at > c.starter_read_at)
+        OR (c.starter_id <> $1 AND (c.recipient_id = $1 OR ($2::int IS NOT NULL AND c.university_id = $2)) AND c.last_message_at > c.recipient_read_at)`,
+    [userId, uni]
+  );
+  return rows[0].n;
+}
+
+async function getConversation(id, user) {
+  const c = (await db.query("SELECT * FROM conversations WHERE id = $1", [Number(id) || 0])).rows[0];
+  if (!c) throw new HttpError(404, "Conversation not found.");
+  const uni = await myUniversity(user.id);
+  const starter = c.starter_id === user.id;
+  const recipient = c.recipient_id === user.id || (c.university_id !== null && c.university_id === uni);
+  if (!starter && !recipient) throw new HttpError(404, "Conversation not found.");
+  c.side = starter ? "starter" : "recipient";
+  return c;
+}
+
+// Who should hear about a new message on the other side.
+async function otherSide(t, c, side) {
+  if (side === "recipient") return [c.starter_id];
+  if (c.recipient_id) return [c.recipient_id];
+  const reps = (await t.query("SELECT id FROM users WHERE university_id = $1", [c.university_id])).rows.map((r) => r.id);
+  if (reps.length) return reps;
+  return (await t.query("SELECT id FROM users WHERE role = 'admin'")).rows.map((r) => r.id); // nobody yet: admins can connect them
+}
+
+async function addMessage(t, c, sender, body) {
+  const before = c.side === "starter" ? c.recipient_read_at : c.starter_read_at;
+  const msg = (
+    await t.query(
+      `INSERT INTO messages (conversation_id, sender_id, body) VALUES ($1, $2, $3) RETURNING id, body, created_at AS "createdAt"`,
+      [c.id, sender.id, body]
+    )
+  ).rows[0];
+  await t.query(
+    `UPDATE conversations SET last_message_at = NOW(), ${c.side === "starter" ? "starter_read_at" : "recipient_read_at"} = NOW() WHERE id = $1`,
+    [c.id]
+  );
+  // One notification per unread streak (not one per message).
+  if (new Date(before) >= new Date(c.last_message_at)) {
+    await notify(t, await otherSide(t, c, c.side), {
+      kind: "message",
+      title: `New message from ${sender.name}`,
+      body: body.slice(0, 140),
+      link: `#/messages/${c.id}`,
+    });
+  }
+  return msg;
+}
+
+const readBody = (v) => {
+  const body = str(v, 2000);
+  if (!body) throw new HttpError(400, "Write a message first.");
+  return body;
+};
+
+app.post(
+  "/api/conversations",
+  requireAuth,
+  route(async (req, res) => {
+    const body = readBody(req.body.message);
+    const eventId = req.body.eventId ? Number(req.body.eventId) : null;
+    const universityId = req.body.universityId ? Number(req.body.universityId) : null;
+    const ev = eventId ? (await db.query("SELECT id, title, organiser_id FROM events WHERE id = $1", [eventId])).rows[0] : null;
+    if (eventId && !ev) throw new HttpError(404, "Event not found.");
+
+    let recipientId = null;
+    let subject;
+    if (universityId) {
+      if (!["organiser", "admin"].includes(req.user.role)) throw new HttpError(403, "Only announcers can message universities.");
+      const uni = (await db.query("SELECT * FROM universities WHERE id = $1", [universityId])).rows[0];
+      if (!uni) throw new HttpError(404, "University not found.");
+      if ((await myUniversity(req.user.id)) === uni.id) throw new HttpError(400, "You represent this university.");
+      if (ev && ev.organiser_id !== req.user.id && req.user.role !== "admin") throw new HttpError(403, "You can only discuss your own events.");
+      subject = ev ? ev.title : `Event at ${uni.short}`;
+    } else {
+      if (!ev) throw new HttpError(400, "Choose the event you have a question about.");
+      if (!ev.organiser_id) throw new HttpError(400, "This event has no announcer to message.");
+      if (ev.organiser_id === req.user.id) throw new HttpError(400, "You are the announcer of this event.");
+      recipientId = ev.organiser_id;
+      subject = ev.title;
+    }
+
+    const result = await db.tx(async (t) => {
+      let c = (
+        await t.query(
+          `SELECT * FROM conversations WHERE starter_id = $1 AND recipient_id IS NOT DISTINCT FROM $2
+             AND university_id IS NOT DISTINCT FROM $3 AND event_id IS NOT DISTINCT FROM $4`,
+          [req.user.id, recipientId, universityId, eventId]
+        )
+      ).rows[0];
+      if (!c) {
+        c = (
+          await t.query(
+            `INSERT INTO conversations (event_id, starter_id, recipient_id, university_id, subject, last_message_at, recipient_read_at)
+             VALUES ($1, $2, $3, $4, $5, 'epoch', 'epoch') RETURNING *`,
+            [eventId, req.user.id, recipientId, universityId, subject]
+          )
+        ).rows[0];
+      }
+      c.side = "starter";
+      await addMessage(t, c, req.user, body);
+      return c;
+    });
+    res.status(201).json({ conversation: { id: result.id } });
+  })
+);
+
+app.get(
+  "/api/conversations",
+  requireAuth,
+  route(async (req, res) => {
+    const uni = await myUniversity(req.user.id);
+    const { rows } = await db.query(
+      `SELECT c.id, c.subject, c.event_id AS "eventId", c.university_id AS "universityId", un.short AS "universityShort",
+         c.last_message_at AS "lastMessageAt", (c.starter_id = $1) AS "iStarted",
+         CASE WHEN c.starter_id = $1 THEN COALESCE(un.name, r.name) ELSE s.name END AS "withName",
+         CASE WHEN c.starter_id = $1 THEN c.last_message_at > c.starter_read_at ELSE c.last_message_at > c.recipient_read_at END AS unread,
+         (SELECT m.body FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS "lastMessage"
+       FROM conversations c
+       JOIN users s ON s.id = c.starter_id
+       LEFT JOIN users r ON r.id = c.recipient_id
+       LEFT JOIN universities un ON un.id = c.university_id
+       WHERE c.starter_id = $1 OR c.recipient_id = $1 OR ($2::int IS NOT NULL AND c.university_id = $2)
+       ORDER BY c.last_message_at DESC LIMIT 100`,
+      [req.user.id, uni]
+    );
+    res.set("Cache-Control", "no-store");
+    res.json({ conversations: rows });
+  })
+);
+
+app.get(
+  "/api/conversations/:id",
+  requireAuth,
+  route(async (req, res) => {
+    const c = await getConversation(req.params.id, req.user);
+    const after = Number(req.query.after) || 0; // only new messages when polling
+    const { rows } = await db.query(
+      `SELECT m.id, m.body, m.created_at AS "createdAt", m.sender_id AS "senderId", u.name AS "senderName",
+         (u.university_id IS NOT NULL AND u.university_id = $3) AS "fromUniversity"
+       FROM messages m LEFT JOIN users u ON u.id = m.sender_id
+       WHERE m.conversation_id = $1 AND m.id > $2 ORDER BY m.id DESC LIMIT 200`,
+      [c.id, after, c.university_id || 0]
+    );
+    await db.query(`UPDATE conversations SET ${c.side === "starter" ? "starter_read_at" : "recipient_read_at"} = NOW() WHERE id = $1`, [c.id]);
+    const meta = (
+      await db.query(
+        `SELECT c.id, c.subject, c.event_id AS "eventId", e.title AS "eventTitle", e.starts_at AS "eventStartsAt",
+           un.short AS "universityShort", un.name AS "universityName", s.name AS "starterName", r.name AS "recipientName"
+         FROM conversations c JOIN users s ON s.id = c.starter_id LEFT JOIN users r ON r.id = c.recipient_id
+         LEFT JOIN universities un ON un.id = c.university_id LEFT JOIN events e ON e.id = c.event_id WHERE c.id = $1`,
+        [c.id]
+      )
+    ).rows[0];
+    meta.withName = c.side === "starter" ? meta.universityName || meta.recipientName : meta.starterName;
+    meta.side = c.side;
+    res.set("Cache-Control", "no-store");
+    res.json({ conversation: meta, messages: rows.reverse().map((m) => ({ ...m, mine: m.senderId === req.user.id })) });
+  })
+);
+
+app.post(
+  "/api/conversations/:id/messages",
+  requireAuth,
+  route(async (req, res) => {
+    const body = readBody(req.body.message);
+    const c = await getConversation(req.params.id, req.user);
+    const msg = await db.tx((t) => addMessage(t, c, req.user, body));
+    res.status(201).json({ message: { ...msg, mine: true, senderId: req.user.id, senderName: req.user.name } });
   })
 );
 
@@ -1096,6 +1333,7 @@ app.get(
     const q = str(req.query.q, 80);
     const { rows } = await db.query(
       `SELECT u.id, u.name, u.email, u.role, u.organiser_requested AS "organiserRequested", u.created_at AS "createdAt",
+         u.university_id AS "universityId",
          (SELECT COUNT(*) FROM tickets t WHERE t.owner_id = u.id AND t.status <> 'refunded')::int AS tickets,
          (SELECT COUNT(*) FROM login_attempts a WHERE a.email = u.email
             AND a.created_at > NOW() - INTERVAL '15 minutes')::int >= ${LOGIN_MAX_PER_EMAIL} AS locked
@@ -1114,6 +1352,14 @@ app.patch(
   requireRole("admin"),
   route(async (req, res) => {
     const id = Number(req.params.id);
+    if (req.body.universityId !== undefined && req.body.role === undefined) {
+      // Make (or stop) this person the verified representative of a university.
+      const uni = req.body.universityId ? Number(req.body.universityId) : null;
+      if (uni !== null && !(await db.query("SELECT 1 FROM universities WHERE id = $1", [uni])).rows.length) throw new HttpError(400, "Unknown university.");
+      const r = await db.query("UPDATE users SET university_id = $1 WHERE id = $2 RETURNING *", [uni, id]);
+      if (!r.rows[0]) throw new HttpError(404, "User not found.");
+      return res.json({ user: publicUser(r.rows[0]) });
+    }
     const role = req.body.role;
     if (!["attendee", "organiser", "admin"].includes(role)) throw new HttpError(400, "Unknown role.");
     if (id === req.user.id) throw new HttpError(400, "You cannot change your own role.");

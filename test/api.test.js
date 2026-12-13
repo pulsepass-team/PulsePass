@@ -406,3 +406,84 @@ test("v5: promo codes, notifications, announcer updates, profiles, featured, rat
   assert.equal(last.status, 429);
   process.env.RATE_LIMIT = "off";
 });
+
+test("v6: universities, map pins, near-me sorting and messaging", async () => {
+  const meta = (await call("/meta")).data;
+  const nust = meta.universities.find((u) => u.short === "NUST");
+  const fjwu = meta.universities.find((u) => u.short === "FJWU");
+  assert.ok(nust && fjwu && meta.areas.Islamabad["F-7"]);
+  assert.equal(fjwu.city, "Rawalpindi");
+
+  const host = await newUser("Campus Host", "v6campushost@test.com");
+  await call("/auth/request-organiser", { method: "POST", token: host });
+  // university event: city + pin come from the university
+  const uniEv = await call("/events", { method: "POST", token: host, body: { title: "Campus Expo", venue: "Hall 1", city: "Islamabad", universityId: fjwu.id, startsAt: FUTURE, price: 0, limit: 50 } });
+  assert.equal(uniEv.status, 201);
+  let ev = (await call(`/events/${uniEv.data.id}`)).data.event;
+  assert.equal(ev.city, "Rawalpindi");
+  assert.equal(ev.universityShort, "FJWU");
+  assert.equal(ev.lat, fjwu.lat);
+  // exact pin, and pins outside the twin cities are refused
+  const pinned = await call("/events", { method: "POST", token: host, body: { title: "Pinned Gig", venue: "Rooftop", city: "Islamabad", area: "F-7", lat: 33.72, lng: 73.06, startsAt: FUTURE, price: 0, limit: 5 } });
+  assert.equal((await call(`/events/${pinned.data.id}`)).data.event.lng, 73.06);
+  assert.equal((await call("/events", { method: "POST", token: host, body: { title: "Lahore", venue: "x", city: "Islamabad", lat: 31.5, lng: 74.3, startsAt: FUTURE, price: 0, limit: 5 } })).status, 400);
+  // no pin -> approximate area position
+  const guessed = await call("/events", { method: "POST", token: host, body: { title: "Saddar Night", venue: "Bank Road", city: "Rawalpindi", area: "Saddar", startsAt: FUTURE, price: 0, limit: 5 } });
+  assert.ok((await call(`/events/${guessed.data.id}`)).data.event.lat > 33.5);
+
+  // filters
+  const campus = (await call(`/events?university=${fjwu.id}`)).data.events.map((e) => e.id);
+  assert.ok(campus.includes(uniEv.data.id) && !campus.includes(pinned.data.id));
+  assert.ok((await call("/events?campus=1&limit=48")).data.events.every((e) => e.universityId));
+  const near = (await call("/events?sort=near&lat=33.596&lng=73.053&limit=48")).data.events;
+  assert.equal(near[0].id, guessed.data.id, "closest to Saddar first");
+
+  // attendee asks the announcer a question
+  const fanReg = await call("/auth/register", { method: "POST", body: { name: "Curious Fan", email: "v6fan@test.com", password: "secret123" } });
+  assert.equal(fanReg.status, 201, JSON.stringify(fanReg.data));
+  const fan = fanReg.data.token;
+  assert.equal((await call("/conversations", { method: "POST", token: host, body: { eventId: pinned.data.id, message: "hi me" } })).status, 400);
+  const q = await call("/conversations", { method: "POST", token: fan, body: { eventId: pinned.data.id, message: "Is parking available?" } });
+  assert.equal(q.status, 201, JSON.stringify(q.data) + " fan=" + fan);
+  const cid = q.data.conversation.id;
+  // asking again re-uses the same conversation
+  assert.equal((await call("/conversations", { method: "POST", token: fan, body: { eventId: pinned.data.id, message: "And food?" } })).data.conversation.id, cid);
+  let hostNotes = (await call("/notifications", { token: host })).data;
+  assert.equal(hostNotes.unreadMessages, 1);
+  assert.equal(hostNotes.notifications.filter((n) => n.kind === "message").length, 1, "one notification per unread streak");
+  const inbox = (await call("/conversations", { token: host })).data.conversations;
+  assert.equal(inbox[0].withName, "Curious Fan");
+  assert.equal(inbox[0].unread, true);
+  const thread = (await call(`/conversations/${cid}`, { token: host })).data;
+  assert.deepEqual(thread.messages.map((m) => m.body), ["Is parking available?", "And food?"]);
+  assert.equal((await call("/notifications", { token: host })).data.unreadMessages, 0, "opening marks read");
+  const reply = await call(`/conversations/${cid}/messages`, { method: "POST", token: host, body: { message: "Yes, at Gate 2." } });
+  assert.equal(reply.status, 201);
+  assert.equal((await call("/notifications", { token: fan })).data.unreadMessages, 1);
+  const lastId = thread.messages[1].id;
+  assert.deepEqual((await call(`/conversations/${cid}?after=${lastId}`, { token: fan })).data.messages.map((m) => m.body), ["Yes, at Gate 2."]);
+  // outsiders can't read it
+  const stranger = await newUser("Stranger", "v6stranger@test.com");
+  assert.equal((await call(`/conversations/${cid}`, { token: stranger })).status, 404);
+  assert.equal((await call(`/conversations/${cid}/messages`, { method: "POST", token: stranger, body: { message: "x" } })).status, 404);
+
+  // announcer <-> university; admin makes someone the university's representative
+  assert.equal((await call("/conversations", { method: "POST", token: fan, body: { universityId: fjwu.id, message: "hello" } })).status, 403);
+  const admin = await adminToken();
+  const toUni = await call("/conversations", { method: "POST", token: host, body: { universityId: fjwu.id, eventId: uniEv.data.id, message: "Can we book the Convocation Hall?" } });
+  assert.equal(toUni.status, 201);
+  // no representative yet -> admins are told
+  assert.ok((await call("/notifications", { token: admin })).data.notifications.some((n) => n.kind === "message"));
+  const rep = await newUser("FJWU Office", "office@fjwu.test");
+  const repId = (await call("/auth/me", { token: rep })).data.user.id;
+  assert.equal((await call(`/conversations/${toUni.data.conversation.id}`, { token: rep })).status, 404);
+  assert.equal((await call(`/admin/users/${repId}`, { method: "PATCH", token: admin, body: { universityId: fjwu.id } })).status, 200);
+  assert.equal((await call("/auth/me", { token: rep })).data.user.universityId, fjwu.id);
+  const repInbox = (await call("/conversations", { token: rep })).data.conversations;
+  assert.equal(repInbox[0].withName, "Campus Host");
+  assert.equal((await call(`/conversations/${toUni.data.conversation.id}/messages`, { method: "POST", token: rep, body: { message: "Yes, it's free that day." } })).status, 201);
+  const hostThread = (await call(`/conversations/${toUni.data.conversation.id}`, { token: host })).data;
+  assert.equal(hostThread.conversation.withName, "Fatima Jinnah Women University");
+  assert.equal(hostThread.messages[1].fromUniversity, true);
+  assert.ok((await call("/meta")).data.universities.find((u) => u.id === fjwu.id).verified);
+});

@@ -299,13 +299,74 @@ async function topUpDemoEvents(db) {
   console.log("[db] Added twin-city demo events.");
 }
 
+// Keep the universities list up to date (safe to run on every start).
+async function syncPlaces(db) {
+  const { UNIVERSITIES } = require("./places");
+  for (const u of UNIVERSITIES) {
+    await db.query(
+      `INSERT INTO universities (short, name, city, area, lat, lng) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (short) DO UPDATE SET name = $2, city = $3, area = $4, lat = $5, lng = $6`,
+      [u.short, u.name, u.city, u.area, u.lat, u.lng]
+    );
+  }
+}
+
+// Events without a map pin get the approximate position of their university or area.
+async function fillEventCoords(db) {
+  const { guessCoords } = require("./places");
+  await db.query(
+    `UPDATE events e SET lat = u.lat, lng = u.lng FROM universities u
+     WHERE e.lat IS NULL AND e.university_id = u.id AND u.lat IS NOT NULL`
+  );
+  const { rows } = await db.query("SELECT id, city, area FROM events WHERE lat IS NULL LIMIT 500");
+  for (const r of rows) {
+    const c = guessCoords(r.city, r.area);
+    if (c) await db.query("UPDATE events SET lat = $1, lng = $2 WHERE id = $3", [c[0], c[1], r.id]);
+  }
+}
+
+// One-time: a few campus events so the University section isn't empty on an upgraded site.
+async function campusDemo(db) {
+  const linked = (await db.query("SELECT 1 FROM events WHERE university_id IS NOT NULL LIMIT 1")).rows.length;
+  const done = (await db.query("SELECT 1 FROM fraud_logs WHERE message = 'Campus demo events added.'")).rows.length;
+  if (linked || done) return;
+  const admin = (await db.query("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")).rows[0];
+  if (!admin) return;
+  const uni = async (short) => (await db.query("SELECT * FROM universities WHERE short = $1", [short])).rows[0];
+  await db.query("UPDATE events SET university_id = (SELECT id FROM universities WHERE short = 'NUST') WHERE title = 'Career Fair 2027'");
+  const at = (days, hour) => {
+    const d = new Date(Date.now() + days * 86400000);
+    d.setUTCHours(hour - 5, 0, 0, 0);
+    return d.toISOString();
+  };
+  const demo = [
+    ["FAST", "Startup Pitch Day", "Business", "Main Auditorium", "Student", 0, 250, at(6, 14), "Student founders pitch to investors from the twin cities. Open to all universities."],
+    ["COMSATS", "Spring Music Gala", "Music", "Open Air Ground", "General", 500, 600, at(11, 18), "Live bands, qawwali and food stalls on campus."],
+    ["FJWU", "Inter-University Debate Championship", "Education", "Convocation Hall", "Audience", 0, 300, at(8, 10), "English and Urdu debates between 16 universities of Islamabad & Rawalpindi."],
+    ["AIR", "Robotics & AI Expo", "Tech", "Engineering Block", "Visitor", 200, 400, at(15, 11), "Final-year projects, drone races and live robot demos."],
+  ];
+  for (const [short, title, category, venue, type, price, limit, startsAt, description] of demo) {
+    const u = await uni(short);
+    if (!u) continue;
+    await db.query(
+      `INSERT INTO events (title, category, city, area, venue, ticket_type, price, seat_limit, starts_at, description, organiser_id, university_id, lat, lng)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 WHERE NOT EXISTS (SELECT 1 FROM events WHERE title = $1)`,
+      [title, category, u.city, u.area, `${venue}, ${u.short}`, type, price, limit, startsAt, description, admin.id, u.id, u.lat, u.lng]
+    );
+  }
+  await db.query("INSERT INTO fraud_logs (message) VALUES ('Campus demo events added.')");
+}
+
 function ready() {
   if (!readyPromise) {
     readyPromise = (async () => {
       backend = await createBackend();
       await backend.exec(SCHEMA);
       await seed(backend);
+      await syncPlaces(backend);
       await topUpDemoEvents(backend);
+      await campusDemo(backend);
+      await fillEventCoords(backend);
       await resetAdmin(backend);
       console.log(`[db] Ready (${backend.kind}).`);
       return backend;
