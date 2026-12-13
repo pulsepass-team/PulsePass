@@ -9,6 +9,11 @@ const SCHEMA = fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8");
 let backend = null; // { query(text, params) -> {rows}, tx(fn) }
 let readyPromise = null;
 
+// DATABASE_PASSWORD (optional): the database password on its own. Used when the link has no
+// password, or still has the [YOUR-PASSWORD] placeholder — so you never have to edit the link.
+const envPassword = () => (process.env.DATABASE_PASSWORD || "").trim();
+const isPlaceholder = (p) => /^\[?YOUR[-_ ]PASSWORD\]?$/i.test(p || "");
+
 // "host=aws-0-....pooler.supabase.com port=6543 dbname=postgres user=postgres.abc password=..."
 // (libpq style, or Supabase's "View parameters" list pasted as lines "host: ...").
 function parseKeyValues(s) {
@@ -24,7 +29,7 @@ function parseKeyValues(s) {
     err.code = "BAD_DATABASE_URL";
     throw err;
   }
-  if (!password) {
+  if (!password && !envPassword()) {
     const err = new Error("DATABASE_URL contains connection settings (host, user…) but no password");
     err.code = "BAD_DATABASE_URL";
     throw err;
@@ -118,7 +123,7 @@ function parseKeyValues(s) {
     err.code = "BAD_DATABASE_URL";
     throw err;
   }
-  if (!password) {
+  if (!password && !envPassword()) {
     const err = new Error("DATABASE_URL contains connection settings (host, user…) but no password");
     err.code = "BAD_DATABASE_URL";
     throw err;
@@ -139,6 +144,7 @@ function parseKeyValues(s) {
 // Override with DB_SSL=false (never use SSL) or DB_SSL=strict (encrypt and verify the certificate).
 function connectionOptions(rawUrl) {
   const c = parseDbUrl(rawUrl);
+  if (envPassword() && (!c.password || isPlaceholder(c.password))) c.password = envPassword();
   const isLocal = ["localhost", "127.0.0.1", "::1"].includes(c.host);
   const mode = (process.env.DB_SSL || "").trim();
   let ssl;
@@ -296,17 +302,19 @@ function diagnose(err) {
     return { problem: "DATABASE_URL is not set", fix: "In Vercel → Settings → Environment Variables, add DATABASE_URL (the Supabase Transaction pooler link) for the Production environment, then Redeploy." };
   if (/must be set in production/.test(msg))
     return { problem: msg, fix: "Add the missing variable in Vercel → Settings → Environment Variables (Production), then Redeploy." };
+  if (code === "BAD_DATABASE_URL" && /no password/.test(msg))
+    return { problem: msg, fix: "In Vercel → Settings → Environment Variables add DATABASE_PASSWORD = your Supabase database password (nothing else), then Redeploy. Forgot it? Supabase → Project Settings → Database → Reset database password." };
   if (code === "BAD_DATABASE_URL")
     return { problem: msg, fix: "In Supabase click Connect → Transaction pooler and copy the link again. Paste only the link into DATABASE_URL (no quotes, no DATABASE_URL=), put your password in place of [YOUR-PASSWORD], then Redeploy." };
-  if (/^\[?YOUR[-_ ]PASSWORD\]?$/i.test(password))
-    return { problem: "DATABASE_URL still contains the placeholder [YOUR-PASSWORD]", fix: "Replace [YOUR-PASSWORD] (including the brackets) with your real Supabase database password, then Redeploy." };
+  if (isPlaceholder(password) && !envPassword())
+    return { problem: "DATABASE_URL still contains the placeholder [YOUR-PASSWORD]", fix: "In Vercel add an environment variable DATABASE_PASSWORD with your Supabase database password, then Redeploy." };
   if (isSupabaseDirect)
     return { problem: `DATABASE_URL uses Supabase's direct connection (${host}), which Vercel cannot reach`, fix: "In Supabase click Connect → Transaction pooler, copy that link (port 6543, host ...pooler.supabase.com), put your password in it, update DATABASE_URL, then Redeploy." };
   if (code === "28P01" || /password authentication failed/i.test(msg))
     return {
       problem: "Wrong database password in DATABASE_URL",
-      fix: (/^\[.*\]$/.test(password) ? "Remove the [ ] brackets around your password — they are not part of it. " : "") +
-        "If you forgot it, reset the password in Supabase → Project Settings → Database, put it in DATABASE_URL in place of [YOUR-PASSWORD], then Redeploy.",
+      fix: (/^\[.*\]$/.test(password) && !envPassword() ? "Remove the [ ] brackets around your password — they are not part of it. " : "") +
+        "Check DATABASE_PASSWORD in Vercel. If you forgot the password, reset it in Supabase → Project Settings → Database, set DATABASE_PASSWORD to the new one, then Redeploy.",
     };
   if (/tenant or user not found/i.test(msg))
     return { problem: "Supabase does not recognise the user name in DATABASE_URL", fix: "Copy the Transaction pooler link from Supabase → Connect again. The user name must look like postgres.abcdefghijk (with the dot and project id)." };
